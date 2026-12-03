@@ -9,11 +9,10 @@ import '../model/enums.dart';
 /// Awaits [pending] for at most [limit], and does not leak the port if the
 /// open lands afterwards.
 ///
-/// A function rather than inline at the one call site because there is no seam
-/// to fake `usbPlatform` behind - it is a top-level `final` built by
-/// `createUsbPlatform()` - so a test can hand this a `Completer` and watch
-/// both halves of the contract, where the same code inside
-/// `FlipperSession.establishLocked` would need a platform.
+/// A function rather than inline at the one call site so a test can hand this
+/// a `Completer` and a short [limit] and watch both halves of the contract.
+/// Through `FlipperSession.establishLocked` it would have to wait out
+/// `FlipperClient.usbOpenTimeout`, which is a constant.
 ///
 /// The late-arrival close is the half worth a test. A platform that answers
 /// after the deadline hands back a *live* transport nobody is holding, and on

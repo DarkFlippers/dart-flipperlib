@@ -8,10 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// What bounds a USB open, and what happens to a port that answers too late.
 ///
-/// `openWithin` exists as a function because there is no seam to fake
-/// `usbPlatform` behind - it is a top-level `final` built by
-/// `createUsbPlatform()` - so the alternative to this file is no coverage of
-/// the deadline at all. The call site in `FlipperSession.establishLocked`
+/// `openWithin` is a function so the deadline can be tested with a short
+/// limit; its doc says why. The call site in `FlipperSession.establishLocked`
 /// passes `FlipperClient.usbOpenTimeout` and applies it to USB only; that
 /// wiring is not covered here, which is the gap this shape accepts.
 ///
