@@ -99,8 +99,8 @@ class UniversalBleOps implements BleOps {
         // 1.2.0, so the `err?.toString()` this replaces was a no-op. What
         // 3.0.0 changed is only that it arrives on an object. The two fields
         // that came with it, `errorCode` and `nativeErrorCode`, are dropped
-        // here - `classifyConnectError` still reads the sentence - which is
-        // #436's business and not a bump's.
+        // here - `classifyConnectError` still reads the sentence. Reading
+        // them is a change of its own, not a bump's.
         : (change) => cb(change.deviceId, change.isConnected, change.error);
   }
 

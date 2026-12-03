@@ -27,6 +27,16 @@ final class _MaskedServicesMissing extends FlipperServicesMissingError {
   String toString() => 'nothing about services at all';
 }
 
+/// The same separation for [FlipperBluetoothOffError], whose sentence carries
+/// a `bluetoothUnavailable` needle: masked, it reaches that kind by its type
+/// alone.
+class _MaskedBluetoothOff extends FlipperBluetoothOffError {
+  const _MaskedBluetoothOff();
+
+  @override
+  String toString() => 'nothing about the adapter at all';
+}
+
 void main() {
   group('a stale bond', () {
     // These come from Android GATT and CoreBluetooth respectively. Both also
@@ -123,6 +133,22 @@ void main() {
       expect(
         classifyConnectError('too many paired devices'),
         FlipperConnectErrorKind.tooManyDevices,
+      );
+    });
+  });
+
+  group('an adapter still off before a direct connect', () {
+    test('is read from the type, not only from its sentence', () {
+      expect(
+        classifyConnectError(const _MaskedBluetoothOff()),
+        FlipperConnectErrorKind.bluetoothUnavailable,
+      );
+    });
+
+    test('and from its sentence without the type', () {
+      expect(
+        classifyConnectError(const FlipperBluetoothOffError().toString()),
+        FlipperConnectErrorKind.bluetoothUnavailable,
       );
     });
   });

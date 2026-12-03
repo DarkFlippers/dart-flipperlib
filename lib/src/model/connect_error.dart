@@ -133,6 +133,27 @@ base class FlipperServicesMissingError extends StateError {
   final List<String> missing;
 }
 
+/// A direct connect that waited for the adapter and found it still off.
+///
+/// Thrown by `FlipperClient.connectBleAddress` instead of dialling, because
+/// dialling an adapter that is off does not fail with an error that says so
+/// on every platform. On Android `connectGatt` answers null with the radio
+/// off, and universal_ble - 3.3.0 and 3.4.2 alike - hands that null to a
+/// non-null parameter, so the connect failed with a bare
+/// `NullPointerException`: [FlipperConnectErrorKind.platformFault], reported
+/// as a fault in the phone's stack, for a setting the user can change.
+/// qUnleashed#436, QUNLEASHED-21.
+///
+/// Read by type in [classifyConnectError]. [toString] keeps the words of its
+/// `bluetooth is powered off` needle, so the same sentence arriving untyped
+/// classifies the same way.
+class FlipperBluetoothOffError implements Exception {
+  const FlipperBluetoothOffError();
+
+  @override
+  String toString() => 'FlipperBluetoothOffError: Bluetooth is powered off';
+}
+
 /// True when [message] names the near end of the link going away.
 ///
 /// The single reading of that condition, shared by [classifyConnectError]
@@ -207,9 +228,9 @@ enum FlipperConnectErrorKind {
   /// The phone's own Bluetooth stack or its plugin fell over, and said nothing
   /// about the link.
   ///
-  /// Separate from every kind above because it is not a fact about the
-  /// Flipper, the bond, the range or the user's settings - there is nothing
-  /// for them to go and change. And separate from [unknown] because
+  /// Separate from every kind above because the error carries no fact about
+  /// the Flipper, the bond, the range or the user's settings - nothing it
+  /// says gives them anything to go and change. And separate from [unknown] because
   /// [unknown]'s sentence is not nothing: it tells the user to turn Bluetooth
   /// off and on *in the device system menu*, which is the Flipper's, for a
   /// fault in the handset. That is the same kind of invention as telling
@@ -219,9 +240,19 @@ enum FlipperConnectErrorKind {
   /// `java.lang.NullPointerException` out of `universal_ble`'s Android plugin
   /// is the observed one: qUnleashed QUNLEASHED-10 and ten siblings, about
   /// eleven users, every event an automatic attempt roughly six seconds after
-  /// launch with identical obfuscated frames on Android 12 and Android 16. The
-  /// fault itself is upstream and cannot be fixed from Dart; what this kind
-  /// fixes is what the user is told about it.
+  /// launch with identical obfuscated frames on Android 12 and Android 16.
+  ///
+  /// Those six seconds were the clue: five of them are `bleAvailabilityWait`.
+  /// A retrace of QUNLEASHED-21 against 0.18.1's mapping put the NPE in the
+  /// plugin's `connect`, on the null `connectGatt` answers with the radio off,
+  /// and the breadcrumbs had the adapter `poweredOff` before the wait and no
+  /// `poweredOn` in it. That case is [FlipperBluetoothOffError] now and never
+  /// reaches the plugin. What still can, with the radio off, are the dials
+  /// that do not go through that wait or get past it: an adapter mid-switch
+  /// when it ends (Android reports turning on and off as `resetting`), one
+  /// switched off between the read and the dial, a read after the wait that
+  /// fails, a `connect` to a device already listed, and a session's own
+  /// reconnect. Plus whatever else the plugin throws as an NPE.
   ///
   /// Still reported. qUnleashed's `_reportUnknownConnect` collects [unknown]
   /// so the classifier can be taught, and a kind that merely silenced a live
@@ -232,11 +263,14 @@ enum FlipperConnectErrorKind {
 }
 
 FlipperConnectErrorKind classifyConnectError(Object error) {
-  // Read before any string is, because this one is ours and carries the fact
-  // structurally. The needle further down stays as the fallback for the same
+  // Read before any string is, because these are ours and carry the fact
+  // structurally. The needles further down stay as the fallback for the same
   // words arriving untyped.
   if (error is FlipperServicesMissingError) {
     return FlipperConnectErrorKind.servicesMissing;
+  }
+  if (error is FlipperBluetoothOffError) {
+    return FlipperConnectErrorKind.bluetoothUnavailable;
   }
   // Joins the two USB strings the `bluetoothUnavailable` block below says it
   // deliberately leaves to `unknown`, and for the same reason: `unknown` is

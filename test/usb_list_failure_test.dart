@@ -95,7 +95,7 @@ void main() {
     const noService = FlipperUsbListError('error', _npe);
 
     FlipperClient clientOver(_Usb usb) {
-      final client = FlipperClient.withUsb(usb);
+      final client = FlipperClient.withPlatforms(usb: usb);
       addTearDown(client.dispose);
       return client;
     }
