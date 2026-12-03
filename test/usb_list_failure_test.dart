@@ -110,9 +110,11 @@ void main() {
     bool reachedBle() =>
         lines.any((l) => l.$2.startsWith('[FlipperClient] BLE adapter state'));
 
+    // USB's own: the BLE phase warns about the host too - Linux CI has no
+    // Bluetooth controller and says so.
     List<String> warnings() => [
       for (final l in lines)
-        if (l.$1 == FlipperLogLevel.warning) l.$2,
+        if (l.$1 == FlipperLogLevel.warning && l.$2.startsWith('[USB]')) l.$2,
     ];
 
     test('whose USB listing fails still reaches its BLE phase', () async {
