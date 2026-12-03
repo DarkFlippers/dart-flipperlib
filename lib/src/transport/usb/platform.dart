@@ -16,6 +16,10 @@ abstract class UsbPlatform {
   static const int flipperVid = 0x0483;
   static const int flipperPid = 0x5740;
 
+  /// What is plugged in. Throws [FlipperUsbListError] when the platform could
+  /// not ask, so that an empty list keeps meaning "nothing plugged in". Only
+  /// Android does so far: the desktop platforms still answer an empty list
+  /// when enumeration fails (`comportsDevices`).
   Future<List<FlipperDevice>> loadDevices();
 
   Future<Transport> openTransport(UsbDiscoveredDevice device);
@@ -34,6 +38,26 @@ abstract class UsbPlatform {
     ].join(' ').toLowerCase();
     return haystack.contains('flipper') || haystack.contains('flip_');
   }
+}
+
+/// A USB platform that could not ask what is plugged in.
+///
+/// Thrown rather than answered as an empty list, because the two callers of a
+/// listing want opposite things from a failure. A scan wants it read as
+/// "nothing to offer over USB", so the BLE phase after it still runs - see
+/// `FlipperClient._loadUsbDevices`. The USB presence check must not: there an
+/// empty answer means every cable was pulled, and it would tear down live USB
+/// sessions as removed, where its own catch keeps them. Thrown on Android
+/// only so far; see [UsbPlatform.loadDevices].
+class FlipperUsbListError implements Exception {
+  const FlipperUsbListError(this.code, this.message);
+
+  /// The platform's error code, which is what tells its failures apart.
+  final String code;
+  final String? message;
+
+  @override
+  String toString() => 'FlipperUsbListError($code): $message';
 }
 
 class DesktopUsbEvents {

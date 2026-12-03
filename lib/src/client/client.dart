@@ -184,6 +184,14 @@ class FlipperClient {
   // it reaches poweredOn - which is exactly the first second after launch.
   static const Duration bleAvailabilityWait = Duration(seconds: 5);
 
+  FlipperClient() : _usb = usbPlatform;
+
+  /// A client over [usb] instead of the host's USB platform.
+  @visibleForTesting
+  FlipperClient.withUsb(UsbPlatform usb) : _usb = usb;
+
+  final UsbPlatform _usb;
+
   final _devicesCtrl = StreamController<List<FlipperDevice>>.broadcast();
   final connectionCtrl = StreamController<FlipperConnectionState>.broadcast();
   final rawCtrl = StreamController<List<int>>.broadcast();
@@ -279,7 +287,7 @@ class FlipperClient {
 
   Stream<void> get storageMutations => storageMutationCtrl.stream;
 
-  Stream<void> get usbEvents => usbPlatform.usbEvents;
+  Stream<void> get usbEvents => _usb.usbEvents;
 
   Stream<Map<String, String>> get deviceInfoStream =>
       deviceInfoCompleteCtrl.stream;
@@ -740,12 +748,24 @@ class FlipperClient {
     return devices;
   }
 
-  Future<List<FlipperDevice>> _loadUsbDevices() async {
-    final result = await usbPlatform.loadDevices();
-    for (final device in result) {
-      _rememberDevice(device);
+  /// What the scan and [refreshUsbOnly] list over USB. A platform that could
+  /// not ask adds nothing rather than throwing, so a scan still reaches its
+  /// BLE phase (QUNLEASHED-41).
+  Future<void> _loadUsbDevices() async {
+    try {
+      for (final device in await _usb.loadDevices()) {
+        _rememberDevice(device);
+      }
+    } on FlipperUsbListError catch (e) {
+      // Once per code: every scan asks again. See `AndroidUsbPlatform` for
+      // the two codes.
+      Log.warnOnce(
+        'usb/list-failed',
+        '[USB] cannot list USB devices ($e); scanning without USB',
+        cause: e.code,
+        causes: 2,
+      );
     }
-    return result;
   }
 
   bool _hasFilteredBleDevice() {
@@ -760,7 +780,7 @@ class FlipperClient {
       return blePlatform.includeDevice(source);
     }
     if (source is UsbDiscoveredDevice) {
-      return usbPlatform.includeDevice(device);
+      return _usb.includeDevice(device);
     }
     return false;
   }
@@ -804,7 +824,7 @@ class FlipperClient {
       return blePlatform.openTransport(device.source as BleDiscoveredDevice);
     }
     if (device.source is UsbDiscoveredDevice) {
-      return usbPlatform.openTransport(device.source as UsbDiscoveredDevice);
+      return _usb.openTransport(device.source as UsbDiscoveredDevice);
     }
     throw UnsupportedError(
       'Unsupported device source: ${device.source.runtimeType}',
@@ -1243,9 +1263,7 @@ class FlipperClient {
   // latter can lag for seconds after the cable is pulled. Started on the first
   // USB connect and torn down once no USB session remains.
   void _ensureUsbPresenceWatch() {
-    _usbPresenceSub ??= usbPlatform.usbEvents.listen(
-      (_) => _pruneVanishedUsb(),
-    );
+    _usbPresenceSub ??= _usb.usbEvents.listen((_) => _pruneVanishedUsb());
   }
 
   void _maybeStopUsbPresenceWatch() {
@@ -1267,9 +1285,11 @@ class FlipperClient {
       return;
     }
 
+    // Not `_loadUsbDevices`: a failed listing must reach this catch and keep
+    // the sessions - see [FlipperUsbListError].
     final Set<String> present;
     try {
-      present = {for (final d in await usbPlatform.loadDevices()) d.id};
+      present = {for (final d in await _usb.loadDevices()) d.id};
     } catch (e) {
       Log.error('[FlipperClient] USB presence check failed: $e');
       return;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:usb_serial/usb_serial.dart';
 
 import '../../common/log.dart';
@@ -21,7 +22,19 @@ class AndroidUsbPlatform extends UsbPlatform {
 
   @override
   Future<List<FlipperDevice>> loadDevices() async {
-    final devices = await UsbSerial.listDevices();
+    final List<UsbDevice> devices;
+    try {
+      devices = await UsbSerial.listDevices();
+    } on PlatformException catch (e) {
+      // usb_serial 0.5.2 reports both of its failures to list this way. The
+      // one seen in the field (QUNLEASHED-41) is a device with no USB
+      // service: the plugin caches `getSystemService(USB_SERVICE)` when it
+      // attaches, that answered null, and `listDevices` dereferences it, so
+      // the engine answers code `error`. The other is the plugin's own, code
+      // `UsbSerialPortAdapter`, when `getDeviceList()` answers null. Not an
+      // empty list: see [FlipperUsbListError].
+      throw FlipperUsbListError(e.code, e.message);
+    }
     return devices
         .map(
           (device) => FlipperDevice(
