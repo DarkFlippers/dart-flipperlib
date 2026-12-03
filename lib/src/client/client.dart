@@ -181,16 +181,22 @@ class FlipperClient {
   // before dialling. A scan checks the adapter state itself and simply reports
   // nothing while it is down; a direct connect has no such step, and a cold
   // CoreBluetooth central answers every address with "unknown deviceId" until
-  // it reaches poweredOn - which is exactly the first second after launch.
+  // it reaches poweredOn - which is exactly the first second after launch. An
+  // adapter still poweredOff when the wait ends is not dialled at all: see
+  // [FlipperBluetoothOffError].
   static const Duration bleAvailabilityWait = Duration(seconds: 5);
 
-  FlipperClient() : _usb = usbPlatform;
+  FlipperClient() : _usb = usbPlatform, _ble = blePlatform;
 
-  /// A client over [usb] instead of the host's USB platform.
+  /// A client over [usb], [ble] or both; either one left null is the host's
+  /// own.
   @visibleForTesting
-  FlipperClient.withUsb(UsbPlatform usb) : _usb = usb;
+  FlipperClient.withPlatforms({UsbPlatform? usb, BlePlatform? ble})
+    : _usb = usb ?? usbPlatform,
+      _ble = ble ?? blePlatform;
 
   final UsbPlatform _usb;
+  final BlePlatform _ble;
 
   final _devicesCtrl = StreamController<List<FlipperDevice>>.broadcast();
   final connectionCtrl = StreamController<FlipperConnectionState>.broadcast();
@@ -542,13 +548,13 @@ class FlipperClient {
   /// Returns the answer rather than swallowing it: the picker needs to tell a
   /// denial from an empty room, and those read identically from the device
   /// list. #351.
-  Future<BleAccess> initialize() => blePlatform.requestPermissions();
+  Future<BleAccess> initialize() => _ble.requestPermissions();
 
   /// Re-reads [initialize]'s answer without raising a prompt.
   ///
   /// For the caller that has to notice the user came back from system settings
   /// having granted it.
-  Future<BleAccess> readBleAccess() => blePlatform.readAccess();
+  Future<BleAccess> readBleAccess() => _ble.readAccess();
 
   Future<List<FlipperDevice>> refreshDevices({
     Duration bleTimeout = const Duration(seconds: 10),
@@ -603,7 +609,7 @@ class FlipperClient {
       }
 
       // Through the platform, not the plugin: see [BlePlatform.availabilityState].
-      final state = await blePlatform.availabilityState();
+      final state = await _ble.availabilityState();
       if (state != uble.AvailabilityState.poweredOn) {
         Log.info('[FlipperClient] BLE adapter state: $state');
         return;
@@ -727,7 +733,7 @@ class FlipperClient {
   }
 
   Future<void> _loadKnownBleDevices() async {
-    for (final device in await blePlatform.loadKnownDevices()) {
+    for (final device in await _ble.loadKnownDevices()) {
       final known = _fromDiscovered(device);
       _rememberDevice(known);
       _heard(known);
@@ -777,7 +783,7 @@ class FlipperClient {
   bool isFlipperDevice(FlipperDevice device) {
     final source = device.source;
     if (source is BleDiscoveredDevice) {
-      return blePlatform.includeDevice(source);
+      return _ble.includeDevice(source);
     }
     if (source is UsbDiscoveredDevice) {
       return _usb.includeDevice(device);
@@ -821,7 +827,7 @@ class FlipperClient {
 
   Future<Transport> openTransport(FlipperDevice device) {
     if (device.source is BleDiscoveredDevice) {
-      return blePlatform.openTransport(device.source as BleDiscoveredDevice);
+      return _ble.openTransport(device.source as BleDiscoveredDevice);
     }
     if (device.source is UsbDiscoveredDevice) {
       return _usb.openTransport(device.source as UsbDiscoveredDevice);
@@ -886,6 +892,10 @@ class FlipperClient {
   /// A device already in [devices] is reused as-is, so an address that holds a
   /// live session swaps to it instantly instead of reconnecting.
   ///
+  /// An adapter that is still off when the wait for it ends - at most
+  /// [bleAvailabilityWait] - is not dialled: this throws
+  /// [FlipperBluetoothOffError] instead.
+  ///
   /// Unlike a connect to a scanned device, this one is bounded by [timeout]:
   /// a remembered device is already bonded, so the attempt cannot be sitting
   /// in a PIN prompt, and an address that is out of range would otherwise hold
@@ -940,7 +950,7 @@ class FlipperClient {
   Future<void> _awaitBleAvailable(Duration timeout) async {
     try {
       // Through the platform, not the plugin: see [BlePlatform.availabilityState].
-      final state = await blePlatform.availabilityState();
+      final state = await _ble.availabilityState();
       if (state == uble.AvailabilityState.poweredOn) return;
       if (state == uble.AvailabilityState.unsupported) {
         // Nothing to wait for. Waiting spends the whole
@@ -955,11 +965,29 @@ class FlipperClient {
           .firstWhere((s) => s == uble.AvailabilityState.poweredOn)
           .timeout(timeout);
       Log.info('[BLE] adapter powered on');
+      return;
     } catch (e) {
-      // Falling through on purpose: the connect below is what reports an
-      // adapter that is off or unauthorised, with the platform's own error
-      // for the UI to classify.
       Log.info('[BLE] adapter did not report ready: $e');
+    }
+
+    // Every state left over goes on to the connect in [connectBleAddress],
+    // which reports it with the platform's own error for the UI to classify -
+    // unauthorised, still coming up, or a read that fails. Except `poweredOff`,
+    // which is refused here: on Android `connectGatt` answers null with the
+    // radio off, universal_ble passes that null to `GattRegistry.put`, whose
+    // parameter is non-null, and the connect failed with a bare
+    // NullPointerException that read as a fault in the phone's stack
+    // (qUnleashed#436). Read again rather than trusted from before the wait,
+    // so an adapter that came on without the stream saying so is dialled.
+    final uble.AvailabilityState now;
+    try {
+      now = await _ble.availabilityState();
+    } catch (e) {
+      Log.info('[BLE] adapter state unreadable after the wait: $e');
+      return;
+    }
+    if (now == uble.AvailabilityState.poweredOff) {
+      throw const FlipperBluetoothOffError();
     }
   }
 

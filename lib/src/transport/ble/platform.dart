@@ -91,7 +91,7 @@ abstract class BlePlatform {
   /// weakest possible placement.
   ///
   /// Callers want [readAccess]. This is for the two of them that need the
-  /// platform's word before deciding whether to scan at all.
+  /// platform's word before deciding whether to scan or dial at all.
   Future<uble.AvailabilityState> availabilityState();
 
   // Already-bonded / system-known devices: an instant lookup (not a scan),

@@ -19,9 +19,11 @@ export 'platform.dart';
 ///
 /// A lazy top-level final, which is what makes it a usable configuration
 /// point: every BLE path in this library reads `blePlatform` before it
-/// touches the plugin - the scan and the direct connect both ask it for
-/// availability first, which `plugin_reach_guard_test.dart` pins - so the
-/// initialiser runs once and runs first.
+/// touches the plugin - `FlipperClient` takes it when it is constructed, and
+/// its scan and direct connect both ask it for availability first, which
+/// `plugin_reach_guard_test.dart` pins - so the initialiser runs once and
+/// runs first. A client built over another BLE platform -
+/// `withPlatforms(ble: ...)` - never reads it.
 final BlePlatform blePlatform = _configuredBlePlatform();
 
 BlePlatform _configuredBlePlatform() {

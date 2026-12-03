@@ -205,7 +205,8 @@ void main() {
     void expectGatedBy(String method, List<String> members) {
       final body = bodyOf(code['lib/src/client/client.dart']!, method);
 
-      final gate = body.indexOf('blePlatform.availabilityState()');
+      // `_ble` is the client's `blePlatform` unless a test handed it another.
+      final gate = body.indexOf('_ble.availabilityState()');
       expect(
         gate,
         isNot(-1),
@@ -384,6 +385,23 @@ void main() {
             'the callback dispatch is no longer keyed by the canonical id, so '
             'an event for this link can arrive under a spelling the map does '
             'not hold - and a miss there is a silent no-op.',
+      );
+    });
+
+    // What makes the gate above read `blePlatform` at all: the client reads
+    // availability through `_ble`, and only the unnamed constructor ties that
+    // to the configured platform. Built from `createBlePlatform()` instead it
+    // would pass every behavioural case and skip the initialiser below, so
+    // the plugin would run on its own default queue.
+    test('the client the app builds takes the configured platform', () {
+      expect(
+        code['lib/src/client/client.dart']!,
+        matches(RegExp(r'FlipperClient\(\)\s*:[^;]*\b_ble = blePlatform\b')),
+        reason:
+            '`FlipperClient()` no longer takes `blePlatform`, so nothing on the '
+            "app's path runs `_configuredBlePlatform` before the plugin is "
+            'touched - and the command queue is whatever universal_ble defaults '
+            'to.',
       );
     });
 
