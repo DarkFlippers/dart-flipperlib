@@ -61,6 +61,11 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter
+  # For example/ only, which shares this pubspec: Flutter 3.50 deprecates
+  # `package:flutter/material.dart` in favour of this package. A dev
+  # dependency reaches no consumer, and 1.12.0 accepts Flutter >=3.47.0, so
+  # the pinned SDK resolves it as well as the newest.
+  material_ui: ^1.12.0
 
 flutter:
   plugin:
