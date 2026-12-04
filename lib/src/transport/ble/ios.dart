@@ -15,6 +15,9 @@ class IosBlePlatform extends UniversalBlePlatformBase {
   String get platformLabel => 'iOS';
 
   @override
+  BlePendingConnect get pendingConnect => BlePendingConnect.unbounded;
+
+  @override
   Future<List<BleDiscoveredDevice>> loadKnownDevices() async {
     try {
       final devices = await uble.UniversalBle.getSystemDevices(

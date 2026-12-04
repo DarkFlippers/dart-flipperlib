@@ -44,7 +44,30 @@ enum BleAccess {
   unknown,
 }
 
+/// What a connect to a device that is out of range does on this platform,
+/// which decides how `FlipperClient.waitForBleAddress` waits for one.
+enum BlePendingConnect {
+  /// The platform keeps the connect pending at no cost and completes it when
+  /// the device advertises, but only when asked for that: Android's
+  /// `connectGatt(autoConnect: true)`. A plain connect gives up after about
+  /// 30 s there.
+  autoConnect,
+
+  /// A plain connect never gives up on its own: CoreBluetooth. universal_ble's
+  /// `autoConnect` must not be passed here. On Apple it turns on the system's
+  /// own reconnect after a drop, which would race the session's.
+  unbounded,
+
+  /// Neither (Windows, Linux): universal_ble ignores `autoConnect`, so the wait
+  /// is bounded attempts with a pause between them.
+  poll,
+}
+
 abstract class BlePlatform {
+  /// How this platform waits for a device that is not in range. See
+  /// [BlePendingConnect].
+  BlePendingConnect get pendingConnect;
+
   /// Asks for whatever this platform needs in order to scan, and answers what
   /// it got.
   ///
@@ -114,6 +137,11 @@ abstract class UniversalBlePlatformBase implements BlePlatform {
 
   /// Names this platform in the one log line an ask can produce.
   String get platformLabel;
+
+  /// [BlePendingConnect.poll], the one that assumes nothing of the platform.
+  /// Android and the two Apple platforms say what they have instead.
+  @override
+  BlePendingConnect get pendingConnect => BlePendingConnect.poll;
 
   /// The ask itself, which is the only part that differs per platform —
   /// Android passes `withAndroidFineLocation`, nobody else passes anything.

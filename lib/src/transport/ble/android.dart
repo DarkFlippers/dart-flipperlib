@@ -14,6 +14,9 @@ class AndroidBlePlatform extends UniversalBlePlatformBase {
   @override
   String get platformLabel => 'Android';
 
+  @override
+  BlePendingConnect get pendingConnect => BlePendingConnect.autoConnect;
+
   // The one platform that passes anything. Fine location is not asked for:
   // BLUETOOTH_SCAN with neverForLocation covers the scan, and asking for a
   // second permission the app does not need is a second thing to be denied.
