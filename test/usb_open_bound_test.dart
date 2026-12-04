@@ -13,9 +13,11 @@ import 'package:flutter_test/flutter_test.dart';
 /// passes `FlipperClient.usbOpenTimeout` and applies it to USB only; that
 /// wiring is not covered here, which is the gap this shape accepts.
 ///
-/// Why it is bounded: `usb_serial`'s `openDevice` completes its platform
-/// result only from the `ACTION_USB_PERMISSION` broadcast, and nothing on the
-/// path used to put a deadline on an answer that never arrives - so the
+/// Why it is bounded: the open waits on the USB permission, and a user who
+/// answers no dialog leaves it outstanding. Before `UsbPermissionGate`,
+/// `usb_serial`'s `openDevice` completed its platform result only from its own
+/// `ACTION_USB_PERMISSION` broadcast, and nothing on the path put a deadline
+/// on an answer that never arrives - so the
 /// session, the client's lifecycle chain and the consumer's reconcile loop
 /// were held for the life of the process, with `abortConnectInFlight` unable
 /// to cancel a USB connect.
@@ -56,8 +58,7 @@ void main() {
   });
 
   test('an open that never answers throws rather than waiting', () async {
-    // Never completed, which is the condition: a permission broadcast that
-    // does not arrive.
+    // Never completed, which is the condition: a permission nobody answers.
     final stuck = Completer<Transport>();
 
     await expectLater(

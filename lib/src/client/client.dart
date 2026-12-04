@@ -170,8 +170,9 @@ class FlipperClient {
   static const Duration bleAddressConnectTimeout = Duration(seconds: 30);
   // How long a USB open may stay outstanding before the session gives up on
   // it. Longer than the BLE bound above, because this one can have a person
-  // in it: on Android the open does not complete until the USB permission
-  // broadcast arrives, and a user who is not looking at the phone when the
+  // in it: on Android the open does not complete until the app holds the USB
+  // permission or a refusal stands (`UsbPermissionGate` answers whichever
+  // dialog gave it), and a user who is not looking at the phone when the
   // dialog appears needs more than 30s to find it. Short enough that an
   // answer which never comes does not cost the session - see
   // `FlipperUsbOpenUnansweredError` for what that used to mean.

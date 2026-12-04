@@ -17,7 +17,9 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * Raw-USB host side of the DFU / recovery stack. Dart drives the STM32
  * bootloader through libusb over a file descriptor; this class is the only
- * owner of the underlying [UsbDeviceConnection].
+ * owner of the underlying [UsbDeviceConnection]. It also starts
+ * [UsbPermissionGate], the serial transport's permission request, which shares
+ * nothing with the DFU side but the engine it is attached to.
  *
  * Invariants (the Dart side relies on them):
  *  - at most one connection is open at a time; `open` replaces the previous one;
@@ -49,9 +51,12 @@ class FlipperlibPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCh
     private var pendingDevice: UsbDevice? = null
     private var lastPresence: Boolean? = null
 
+    /** Serial USB permission, for the transport rather than DFU. See [UsbPermissionGate]. */
+    private var permissionGate: UsbPermissionGate? = null
+
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val device = deviceExtra(intent) ?: return
+            val device = intent.usbDeviceExtra() ?: return
             if (!isDfu(device)) return
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> publishPresence(true)
@@ -88,9 +93,12 @@ class FlipperlibPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCh
             it.setStreamHandler(this)
         }
         registerReceivers()
+        permissionGate = UsbPermissionGate(binding.binaryMessenger, context)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        permissionGate?.dispose()
+        permissionGate = null
         unregisterReceivers()
         failPendingOpen("detached", "Plugin detached from the engine")
         closeConnection(null)
@@ -202,14 +210,6 @@ class FlipperlibPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCh
 
     private fun isDfu(device: UsbDevice): Boolean =
         device.vendorId == DFU_VENDOR_ID && device.productId == DFU_PRODUCT_ID
-
-    private fun deviceExtra(intent: Intent): UsbDevice? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-        }
 
     private fun registerReceivers() {
         val systemFilter = IntentFilter().apply {
