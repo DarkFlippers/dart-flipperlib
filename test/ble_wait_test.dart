@@ -38,6 +38,15 @@ class _Plugin extends uble.UniversalBlePlatform {
   var subscriptions = 0;
   var _connected = false;
 
+  /// Thrown by every connect while set, as a platform refusing one does.
+  Object? connectThrows;
+
+  /// Thrown by the next adapter read, once.
+  Object? stateThrows;
+
+  /// Holds every disconnect while set and until completed.
+  Completer<void>? holdDisconnect;
+
   late final _power = StreamController<uble.AvailabilityState>.broadcast(
     onListen: () => subscriptions++,
   );
@@ -57,7 +66,12 @@ class _Plugin extends uble.UniversalBlePlatform {
   }
 
   @override
-  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async => state;
+  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async {
+    final thrown = stateThrows;
+    stateThrows = null;
+    if (thrown != null) throw thrown;
+    return state;
+  }
 
   @override
   Future<void> connect(
@@ -73,12 +87,16 @@ class _Plugin extends uble.UniversalBlePlatform {
       timeout: connectionTimeout,
       at: _clock.elapsed,
     ));
+    final thrown = connectThrows;
+    if (thrown != null) throw thrown;
   }
 
   @override
   Future<void> disconnect(String deviceId) async {
     log.add('disconnect $deviceId');
     disconnects.add(_clock.elapsed);
+    final hold = holdDisconnect;
+    if (hold != null) await hold.future;
     _connected = false;
     updateConnection(deviceId, false);
   }
@@ -106,6 +124,9 @@ class _Platform extends UniversalBlePlatformBase {
   var links = false;
   final opened = <_Link>[];
 
+  /// How long each link's close takes.
+  var closeTakes = Duration.zero;
+
   @override
   String get platformLabel => 'test';
 
@@ -113,7 +134,7 @@ class _Platform extends UniversalBlePlatformBase {
   Future<Transport> openTransport(BleDiscoveredDevice device) async {
     log.add('open ${device.id}');
     if (!links) throw StateError('no link in this test');
-    final link = _Link();
+    final link = _Link(closeTakes);
     opened.add(link);
     return link;
   }
@@ -121,11 +142,15 @@ class _Platform extends UniversalBlePlatformBase {
 
 /// A link that comes up and does nothing until a case drops it.
 class _Link extends Transport {
+  _Link(this.closeTakes);
+
+  final Duration closeTakes;
+
   @override
   Future<void> open() async {}
 
   @override
-  Future<void> doClose() async {}
+  Future<void> doClose() => Future<void>.delayed(closeTakes);
 
   @override
   bool get supportsCli => false;
@@ -234,6 +259,29 @@ void main() {
       expect(log, ['connect $_id', 'disconnect $_id', 'connect $_id']);
       await wait.cancel();
     });
+
+    // Only the rearm period running out is armed again at once. A GATT error
+    // or a refused permission retried without a pause is a hot loop.
+    for (final (what, thrown) in <(String, Object)>[
+      ('a pending connect that fails', StateError('GATT 133')),
+      (
+        'a timeout that is not the rearm period',
+        TimeoutException('the plugin gave up'),
+      ),
+    ]) {
+      test('$what is tried again after the gap, not at once', () async {
+        plugin.connectThrows = thrown;
+        const gap = Duration(milliseconds: 250);
+        final wait = clientFor(BlePendingConnect.autoConnect)
+            .waitForBleAddress(_id, rearm: _never, gap: gap);
+        await _until(() => plugin.connects.length == 2, 'the retry');
+
+        final [first, second] = plugin.connects;
+        // A lower bound only, as above.
+        expect(second.at - first.at, greaterThanOrEqualTo(gap));
+        await wait.cancel();
+      });
+    }
   });
 
   group('the probe is closed before anything else happens', () {
@@ -322,6 +370,40 @@ void main() {
       await wait.cancel();
     });
 
+    test('says whether it is listening or waiting for the radio', () async {
+      plugin.state = uble.AvailabilityState.poweredOff;
+      final wait = clientFor(BlePendingConnect.autoConnect)
+          .waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => !wait.radioOn.value, 'the radio read as off');
+      expect(plugin.connects, isEmpty);
+
+      plugin.setPower(uble.AvailabilityState.poweredOn);
+      await _until(() => plugin.connects.isNotEmpty, 'the pending connect');
+      expect(wait.radioOn.value, isTrue);
+
+      plugin.setPower(uble.AvailabilityState.poweredOff);
+      await _until(() => !wait.radioOn.value, 'the radio going away');
+      await wait.cancel();
+    });
+
+    test(
+      'an adapter that cannot be read is read again after the gap',
+      () async {
+        plugin.stateThrows = StateError('adapter busy');
+        final wait = clientFor(BlePendingConnect.autoConnect).waitForBleAddress(
+          _id,
+          rearm: _never,
+          gap: const Duration(milliseconds: 50),
+        );
+
+        await _until(
+          () => plugin.connects.isNotEmpty,
+          'the read after the gap',
+        );
+        await wait.cancel();
+      },
+    );
+
     test('`unknown` in passing does not end the pending connect', () async {
       final wait = clientFor(BlePendingConnect.autoConnect)
           .waitForBleAddress(_id, rearm: _never, gap: _never);
@@ -381,20 +463,62 @@ void main() {
     },
   );
 
+  test(
+    'a release that hangs holds a connect up for the let-go bound only',
+    () async {
+      platform = _Platform(BlePendingConnect.autoConnect, log)..links = true;
+      final client = FlipperClient.withPlatforms(ble: platform);
+      addTearDown(client.dispose);
+      final wait = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.connects.isNotEmpty, 'the pending connect');
+      final hung = plugin.holdDisconnect = Completer<void>();
+      addTearDown(() {
+        plugin.holdDisconnect = null;
+        if (!hung.isCompleted) hung.complete();
+      });
+
+      final clock = Stopwatch()..start();
+      await client.connectBleAddress(_id);
+
+      expect(clock.elapsed, greaterThanOrEqualTo(FlipperClient.bleWaitLetGo));
+      expect(platform.opened, hasLength(1), reason: 'and it went ahead');
+      hung.complete();
+      expect(await wait.found, isFalse);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test('dispose calls every wait off and lets go of its probe', () async {
+    platform = _Platform(BlePendingConnect.autoConnect, log);
+    final client = FlipperClient.withPlatforms(ble: platform);
+    final wait = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+    await _until(() => plugin.connects.isNotEmpty, 'the pending connect');
+
+    await client.dispose();
+
+    expect(await wait.found, isFalse);
+    expect(log, ['connect $_id', 'disconnect $_id']);
+  });
+
   group('a link that keeps dropping', () {
-    // The client gives up on a link that drops right after it comes up, twice
-    // in a row ([FlipperClient.maxQuickDropStreak]). A host waiting for that
-    // Flipper again would undo it by the next drop.
+    // The client gives up on a link that keeps dropping right after it comes
+    // up: on the drop after [FlipperClient.maxQuickDropStreak] reconnects. A
+    // host waiting for that Flipper again would undo it by the next drop.
 
     /// Connects, then drops the link as soon as each reconnect brings it back,
     /// until the session stops reconnecting.
-    Future<void> dropUntilWithheld(FlipperClient client) async {
+    Future<void> dropUntilWithheld(
+      FlipperClient client, {
+      void Function()? beforeLastDrop,
+    }) async {
       platform.links = true;
       await client.connectBleAddress(_id);
       for (var reconnects = 0; ; reconnects++) {
         final link = platform.opened.last;
+        final last = reconnects == FlipperClient.maxQuickDropStreak;
+        if (last) beforeLastDrop?.call();
         link.onTransportFault(StateError('link dropped'));
-        if (reconnects == FlipperClient.maxQuickDropStreak) break;
+        if (last) break;
         await _until(
           () => platform.opened.length == reconnects + 2,
           'reconnect ${reconnects + 1}',
@@ -410,6 +534,33 @@ void main() {
       final wait = client.waitForBleAddress(_id, rearm: _never, gap: _never);
 
       expect(await wait.found, isFalse);
+      expect(plugin.connects, isEmpty);
+    });
+
+    test('is marked before its session says it is gone', () async {
+      // The session reports nothing connected before it has closed the link,
+      // and a close can take seconds. A host that waits again on that report
+      // must already find the Flipper marked.
+      final client = clientFor(BlePendingConnect.autoConnect);
+      platform.closeTakes = const Duration(milliseconds: 300);
+      final waits = <FlipperBleWait>[];
+      var lastDrop = false;
+      final sub = client.sessionsStream.listen((now) {
+        if (lastDrop &&
+            waits.isEmpty &&
+            !now.any((s) => s.connected || s.connecting)) {
+          waits.add(client.waitForBleAddress(_id, rearm: _never, gap: _never));
+        }
+      });
+      addTearDown(sub.cancel);
+
+      await dropUntilWithheld(client, beforeLastDrop: () => lastDrop = true);
+
+      expect(waits, hasLength(1), reason: 'premise: it waited on the report');
+      expect(
+        await waits.single.found.timeout(const Duration(seconds: 2)),
+        isFalse,
+      );
       expect(plugin.connects, isEmpty);
     });
 

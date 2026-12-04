@@ -251,8 +251,11 @@ class FlipperSession {
         // reconnecting is on at all.
         final unstable = _client.autoReconnect && !_mayAutoReconnect();
         if (!_client.autoReconnect || unstable) {
-          await teardownLocked(reason);
+          // Marked before the teardown, which reports the session gone
+          // before it has closed the link: a host that waits again on that
+          // report must already find the Flipper marked.
           if (unstable) _client.onReconnectWithheld(this);
+          await teardownLocked(reason);
           _client.onSessionEnded(this);
           return;
         }
