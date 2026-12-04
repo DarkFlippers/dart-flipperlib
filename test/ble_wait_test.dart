@@ -480,6 +480,36 @@ void main() {
     timeout: const Timeout(Duration(seconds: 30)),
   );
 
+  test(
+    'a connect calls off a wait asked for while it let go of another',
+    () async {
+      // The second starts as soon as the first has let go, which is while
+      // the connect still waits for it: left alone, it would be a pending
+      // connect beside the session's.
+      platform = _Platform(BlePendingConnect.autoConnect, log)..links = true;
+      final client = FlipperClient.withPlatforms(ble: platform);
+      addTearDown(client.dispose);
+      final first = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.connects.isNotEmpty, 'the pending connect');
+      final release = plugin.holdDisconnect = Completer<void>();
+
+      final connecting = client.connectBleAddress(_id);
+      await _until(() => first.isCancelled, 'the connect calling it off');
+      final second = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      plugin.holdDisconnect = null;
+      release.complete();
+      await connecting;
+
+      expect(await second.found.timeout(const Duration(seconds: 2)), isFalse);
+      expect(
+        plugin.connects,
+        hasLength(1),
+        reason: 'the second never reached the platform',
+      );
+      expect(platform.opened, hasLength(1));
+    },
+  );
+
   test('dispose calls every wait off and lets go of its probe', () async {
     platform = _Platform(BlePendingConnect.autoConnect, log);
     final client = FlipperClient.withPlatforms(ble: platform);

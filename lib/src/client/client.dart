@@ -1126,9 +1126,12 @@ class FlipperClient {
           cause: '${e.runtimeType}',
           causes: 3,
         );
-        if (!await wait._pause(wait._gap)) break;
+        await wait._pause(wait._gap);
         continue;
       }
+      // The read can take the plugin's queue its ten seconds: a wait called
+      // off meanwhile does not go on to dial.
+      if (wait.isCancelled) break;
       if (state == uble.AvailabilityState.unsupported) {
         Log.info('[BLE] wait for $id: no adapter on this machine');
         return false;
@@ -1141,9 +1144,7 @@ class FlipperClient {
         Log.info('[BLE] wait for $id: the adapter is ${state.name}');
         final on = Completer<void>();
         final watch = uble.UniversalBle.availabilityStream.listen((s) {
-          if (s == uble.AvailabilityState.poweredOn && !on.isCompleted) {
-            on.complete();
-          }
+          if (s == uble.AvailabilityState.poweredOn) fireOnce(on);
         });
         try {
           await wait._race(on.future, wait._gap);
@@ -1158,9 +1159,8 @@ class FlipperClient {
         // `unknown` is what some stacks say in passing. Only a state that
         // means the radio is gone ends the pending connect.
         if (s != uble.AvailabilityState.poweredOn &&
-            s != uble.AvailabilityState.unknown &&
-            !off.isCompleted) {
-          off.complete();
+            s != uble.AvailabilityState.unknown) {
+          fireOnce(off);
         }
       });
       final _BleProbe outcome;
@@ -1181,17 +1181,18 @@ class FlipperClient {
             timeout: wait._attempt,
           ),
         };
-        outcome = await Future.any<_BleProbe>([
-          attempt.then(
-            (_) => _BleProbe.connected,
-            onError: (Object e) {
-              error = e;
-              return _BleProbe.failed;
-            },
-          ),
-          wait._cancel.future.then((_) => _BleProbe.cancelled),
-          off.future.then((_) => _BleProbe.radioOff),
-        ]);
+        outcome =
+            await wait._unlessCancelled([
+              attempt.then(
+                (_) => _BleProbe.connected,
+                onError: (Object e) {
+                  error = e;
+                  return _BleProbe.failed;
+                },
+              ),
+              off.future.then((_) => _BleProbe.radioOff),
+            ]) ??
+            _BleProbe.cancelled;
       } finally {
         await watch.cancel();
         // Whatever ended it - a throw included - the platform lets go of the
@@ -1217,17 +1218,15 @@ class FlipperClient {
           continue;
         case _BleProbe.failed:
           final failure = error;
-          if (failure is TimeoutException &&
-              pending != BlePendingConnect.poll) {
+          if (pending == BlePendingConnect.poll) {
+            // Out of range is what an attempt here usually ends in.
+            Log.info('[BLE] wait for $id: not in range ($failure)');
+          } else if (failure is TimeoutException) {
             // The rearm period ran out: armed again at once. It is the only
             // timeout that reaches here - universal_ble wraps every failure
             // of the platform's connect in a `ConnectionException`, and
             // throws a `TimeoutException` only for the timeout passed to it.
             continue;
-          }
-          if (pending == BlePendingConnect.poll) {
-            // Out of range is what an attempt here usually ends in.
-            Log.info('[BLE] wait for $id: not in range ($failure)');
           } else {
             // A pending connect should not fail. Said once per kind of
             // failure, and no more than three kinds, for the whole client:
@@ -1244,7 +1243,7 @@ class FlipperClient {
               causes: 3,
             );
           }
-          if (!await wait._pause(wait._gap)) return false;
+          await wait._pause(wait._gap);
       }
     }
     return false;
@@ -1311,10 +1310,19 @@ class FlipperClient {
     // pending connect and this one would be two GATT clients for one device
     // on Android. The wait takes no part in the chain this runs on, so it
     // cannot be waiting for it in turn.
-    final wait = device.isBle ? _bleWaits[device.id] : null;
-    if (wait != null) {
+    //
+    // Every wait, not the one there when this began: a host can ask for
+    // another while this lets go of the first, and that one starts as soon
+    // as the first has let go. One still there after [_letGo] gave up on it
+    // is left, or this would never end.
+    for (
+      var wait = device.isBle ? _bleWaits[device.id] : null;
+      wait != null;
+      wait = _bleWaits[device.id]
+    ) {
       Log.info('[BLE] connecting to ${device.id}; calling its wait off');
       await _letGo(wait);
+      if (identical(_bleWaits[device.id], wait)) break;
     }
     final previous = _active;
     final session = FlipperSession(this, device);
@@ -1901,7 +1909,14 @@ class FlipperBleWait {
   final Duration _attempt;
   final Duration _gap;
 
-  final Completer<void> _cancel = Completer<void>();
+  bool _cancelled = false;
+
+  /// What [cancel] cuts short: one per race in flight, each gone when its race
+  /// ends. Not listeners on one shared future, because a listener cannot be
+  /// taken off a future again, and a wait that runs for days would keep one
+  /// for every race it ever ran.
+  final Set<void Function()> _onCancel = {};
+
   final Completer<bool> _found = Completer<bool>();
 
   final ValueNotifier<bool> _radioOn = ValueNotifier<bool>(true);
@@ -1919,33 +1934,47 @@ class FlipperBleWait {
   /// says otherwise.
   ValueListenable<bool> get radioOn => _radioOn;
 
-  bool get isCancelled => _cancel.isCompleted;
+  bool get isCancelled => _cancelled;
 
   /// Calls the wait off. Completes once the platform has let go of the
   /// address, so a connect made after it does not meet the pending one.
   Future<void> cancel() {
-    if (!_cancel.isCompleted) _cancel.complete();
+    if (!_cancelled) {
+      _cancelled = true;
+      for (final cut in List.of(_onCancel)) {
+        cut();
+      }
+    }
     return _found.future.then((_) {});
   }
 
-  void _finish(bool found) {
-    if (!_found.isCompleted) _found.complete(found);
+  void _finish(bool found) => _found.complete(found);
+
+  /// The first of [futures] to complete, or null when [cancel] comes first.
+  Future<T?> _unlessCancelled<T>(List<Future<T>> futures) async {
+    if (_cancelled) return null;
+    final cut = Completer<T?>();
+    void onCancel() => cut.complete(null);
+    _onCancel.add(onCancel);
+    try {
+      return await Future.any<T?>([...futures, cut.future]);
+    } finally {
+      _onCancel.remove(onCancel);
+    }
   }
 
   /// Until [event] or for [limit], whichever is first, cut short by [cancel].
-  /// False when it was cancelled.
-  Future<bool> _race(Future<void> event, Duration limit) async {
+  Future<void> _race(Future<void> event, Duration limit) async {
     final elapsed = Completer<void>();
     final timer = Timer(limit, elapsed.complete);
     try {
-      await Future.any<void>([event, elapsed.future, _cancel.future]);
+      await _unlessCancelled([event, elapsed.future]);
     } finally {
       timer.cancel();
     }
-    return !isCancelled;
   }
 
-  Future<bool> _pause(Duration limit) => _race(Completer<void>().future, limit);
+  Future<void> _pause(Duration limit) => _race(Completer<void>().future, limit);
 }
 
 /// How one pending connect of a [FlipperBleWait] ended.
