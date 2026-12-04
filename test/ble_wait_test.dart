@@ -44,6 +44,12 @@ class _Plugin extends uble.UniversalBlePlatform {
   /// Thrown by the next adapter read, once.
   Object? stateThrows;
 
+  /// Holds the next adapter read until completed, once.
+  Completer<void>? holdState;
+
+  /// Adapter reads made, held ones included.
+  var stateReads = 0;
+
   /// Holds every disconnect while set and until completed.
   Completer<void>? holdDisconnect;
 
@@ -67,6 +73,10 @@ class _Plugin extends uble.UniversalBlePlatform {
 
   @override
   Future<uble.AvailabilityState> getBluetoothAvailabilityState() async {
+    stateReads++;
+    final hold = holdState;
+    holdState = null;
+    if (hold != null) await hold.future;
     final thrown = stateThrows;
     stateThrows = null;
     if (thrown != null) throw thrown;
@@ -395,6 +405,22 @@ void main() {
         await wait.cancel();
       },
     );
+
+    // The read goes through the plugin's queue, which can hold it for its
+    // ten seconds; a wait called off meanwhile is not to go on and dial.
+    test('a wait called off during the adapter read does not dial', () async {
+      final read = plugin.holdState = Completer<void>();
+      final wait = clientFor(BlePendingConnect.autoConnect)
+          .waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.stateReads > 0, 'the read');
+
+      final cancelled = wait.cancel();
+      read.complete();
+      await cancelled;
+
+      expect(await wait.found, isFalse);
+      expect(plugin.connects, isEmpty);
+    });
 
     test('`unknown` in passing does not end the pending connect', () async {
       final wait = clientFor(BlePendingConnect.autoConnect)
