@@ -1165,7 +1165,6 @@ class FlipperClient {
       });
       final _BleProbe outcome;
       Object? error;
-      final armed = Stopwatch()..start();
       try {
         final attempt = switch (pending) {
           BlePendingConnect.autoConnect => uble.UniversalBle.connect(
@@ -1213,19 +1212,17 @@ class FlipperClient {
         case _BleProbe.cancelled:
           return false;
         case _BleProbe.radioOff:
+          // [radioOn] is the next read's to set, which comes at once.
           Log.info('[BLE] wait for $id: the radio went away');
-          wait._radioOn.value = false;
           continue;
         case _BleProbe.failed:
           final failure = error;
           if (failure is TimeoutException &&
-              pending != BlePendingConnect.poll &&
-              armed.elapsed >= wait._rearm ~/ 2) {
-            // The rearm period ran out: armed again at once. Only that one,
-            // told by having taken at least half of it - a timer may fire a
-            // hair early by a stopwatch. A timeout from anywhere else is a
-            // failure like any other, and re-arming on it at once would be a
-            // hot loop.
+              pending != BlePendingConnect.poll) {
+            // The rearm period ran out: armed again at once. It is the only
+            // timeout that reaches here - universal_ble wraps every failure
+            // of the platform's connect in a `ConnectionException`, and
+            // throws a `TimeoutException` only for the timeout passed to it.
             continue;
           }
           if (pending == BlePendingConnect.poll) {

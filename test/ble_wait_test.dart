@@ -262,26 +262,18 @@ void main() {
 
     // Only the rearm period running out is armed again at once. A GATT error
     // or a refused permission retried without a pause is a hot loop.
-    for (final (what, thrown) in <(String, Object)>[
-      ('a pending connect that fails', StateError('GATT 133')),
-      (
-        'a timeout that is not the rearm period',
-        TimeoutException('the plugin gave up'),
-      ),
-    ]) {
-      test('$what is tried again after the gap, not at once', () async {
-        plugin.connectThrows = thrown;
-        const gap = Duration(milliseconds: 250);
-        final wait = clientFor(BlePendingConnect.autoConnect)
-            .waitForBleAddress(_id, rearm: _never, gap: gap);
-        await _until(() => plugin.connects.length == 2, 'the retry');
+    test('a pending connect that fails is tried again after the gap', () async {
+      plugin.connectThrows = StateError('GATT 133');
+      const gap = Duration(milliseconds: 250);
+      final wait = clientFor(BlePendingConnect.autoConnect)
+          .waitForBleAddress(_id, rearm: _never, gap: gap);
+      await _until(() => plugin.connects.length == 2, 'the retry');
 
-        final [first, second] = plugin.connects;
-        // A lower bound only, as above.
-        expect(second.at - first.at, greaterThanOrEqualTo(gap));
-        await wait.cancel();
-      });
-    }
+      final [first, second] = plugin.connects;
+      // A lower bound only, as above.
+      expect(second.at - first.at, greaterThanOrEqualTo(gap));
+      await wait.cancel();
+    });
   });
 
   group('the probe is closed before anything else happens', () {
