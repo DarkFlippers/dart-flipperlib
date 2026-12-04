@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:usb_serial/usb_serial.dart';
 
 import '../../common/log.dart';
@@ -62,6 +64,69 @@ class AndroidUsbPlatform extends UsbPlatform {
   }
 }
 
+/// flipperlib's own USB permission request: `UsbPermissionGate.kt`.
+@visibleForTesting
+const usbPermissionChannel = MethodChannel('flipperlib/usb');
+
+/// How long the native side keeps waiting for an answer: past
+/// `FlipperClient.usbOpenTimeout`, so the session's own deadline is what ends
+/// an attempt nobody answers, and this only bounds how long the native poll
+/// outlives it. An `unanswered` therefore normally lands after `openWithin`
+/// has already thrown, where it is swallowed.
+const _permissionWait = Duration(seconds: 95);
+
+const _permissionDenied = 'USB permission denied or port unavailable';
+
+/// Gets USB permission for [device] before usb_serial opens it.
+///
+/// usb_serial asks on its own, but it finishes only on the reply to its own
+/// request - and with the app running, plugging a Flipper in also raises
+/// Android's `Open <app>?` dialog, whose confirmation grants the same
+/// permission without answering that request. The open then waited out the
+/// session's deadline, or read the torn-down request as a refusal, and the
+/// cable did nothing. The native side answers as soon as the app holds the
+/// permission, whichever dialog gave it; usb_serial then opens without asking.
+///
+/// Left to usb_serial, which asks the way it always has: a device the native
+/// side cannot find (usb_serial reports it missing itself), and a gate that is
+/// not there or fails, which is said. A gate torn down with its engine ends
+/// the open instead: nothing is left to open it for.
+Future<void> _ensurePermission(UsbDevice device) async {
+  final String? answer;
+  try {
+    answer = await usbPermissionChannel.invokeMethod<String>(
+      'ensurePermission',
+      {
+        'deviceName': device.deviceName,
+        'timeoutMs': _permissionWait.inMilliseconds,
+      },
+    );
+  } on MissingPluginException {
+    Log.warnOnce(
+      'usb/permission-gate',
+      '[USB] permission gate unavailable; usb_serial asks for permission',
+    );
+    return;
+  } on PlatformException catch (e) {
+    if (e.code == 'detached') rethrow;
+    Log.warn(
+      '[USB] permission gate failed (${e.code}: ${e.message}); '
+      'usb_serial asks for permission',
+    );
+    return;
+  }
+  switch (answer) {
+    case 'granted' || 'gone':
+      return;
+    case 'denied':
+      throw StateError(_permissionDenied);
+    case 'unanswered':
+      throw FlipperUsbOpenUnansweredError(device.deviceName, _permissionWait);
+    default:
+      Log.warn('[USB] permission gate answered "$answer"; usb_serial asks');
+  }
+}
+
 class AndroidUsbTransport extends Transport {
   final UsbPort _port;
   StreamSubscription<Uint8List>? _inputSub;
@@ -71,9 +136,10 @@ class AndroidUsbTransport extends Transport {
   static Future<AndroidUsbTransport> create(
     AndroidUsbDiscoveredDevice device,
   ) async {
+    await _ensurePermission(device.usbDevice);
     final port = await device.usbDevice.create();
     if (port == null) {
-      throw StateError('USB permission denied or port unavailable');
+      throw StateError(_permissionDenied);
     }
     final opened = await port.open();
     if (!opened) {

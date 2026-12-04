@@ -53,11 +53,14 @@ const String usbOpenUnansweredMessage = 'The USB port did not answer';
 /// `TimeoutException` would land under `deviceUnreachable` and tell somebody
 /// holding a cable to move closer to their Flipper.
 ///
-/// Why this can happen at all, on Android: `usb_serial`'s `openDevice`
-/// completes its platform result only from the `ACTION_USB_PERMISSION`
-/// broadcast. A dismissed dialog does send a denial on AOSP, which is the
-/// common case and throws on its own - but nothing on the path put a deadline
-/// on an answer that never arrives, and `FlipperSession.abortConnectInFlight`
+/// Why this can happen at all, on Android: the open waits on the USB
+/// permission, and a user who answers neither dialog leaves it outstanding.
+/// `UsbPermissionGate` gives up natively only after `FlipperClient.usbOpenTimeout`,
+/// so this deadline is what ends it. Before the gate, `usb_serial`'s
+/// `openDevice` completed its platform result only from its own
+/// `ACTION_USB_PERMISSION` broadcast. A dismissed dialog does send a denial on
+/// AOSP, which is the common case and throws on its own - but nothing on the
+/// path put a deadline on an answer that never arrives, and `FlipperSession.abortConnectInFlight`
 /// cannot cancel a USB connect, so the session, the client's lifecycle chain
 /// and any consumer's reconcile loop were all held for as long as the app
 /// lived. qUnleashed made this reachable with no gesture behind it by
