@@ -1045,8 +1045,9 @@ class FlipperClient {
   /// again when the radio comes back.
   ///
   /// One wait per address: a second call returns the one in flight, with the
-  /// timings it was started with. A connect to the same Flipper calls the wait
-  /// off first, or Android would hold two GATT clients for one device.
+  /// timings it was started with, unless that one has been cancelled. A
+  /// connect to the same Flipper calls the wait off first, or Android would
+  /// hold two GATT clients for one device.
   ///
   /// [rearm], [attempt] and [gap] default to [bleWaitRearm], [bleWaitAttempt]
   /// and [bleWaitGap], which say what each one is.
@@ -1058,16 +1059,20 @@ class FlipperClient {
   }) {
     final id = canonicalBleDeviceId(address);
     final running = _bleWaits[id];
-    if (running != null) return running;
+    if (running != null && !running.isCancelled) return running;
     final wait = FlipperBleWait._(id, rearm: rearm, attempt: attempt, gap: gap);
     _bleWaits[id] = wait;
-    unawaited(_runBleWait(wait));
+    // A cancelled one still letting go of the address is waited out first:
+    // its release reaching the platform after this one's connect would call
+    // that connect off too.
+    unawaited(_runBleWait(wait, after: running));
     return wait;
   }
 
-  Future<void> _runBleWait(FlipperBleWait wait) async {
+  Future<void> _runBleWait(FlipperBleWait wait, {FlipperBleWait? after}) async {
     var found = false;
     try {
+      if (after != null) await after.found;
       found = await _waitForBleAddress(wait);
     } catch (e) {
       // Nothing in the wait throws by design, so this is for one that does:

@@ -359,6 +359,28 @@ void main() {
     await first.cancel();
   });
 
+  test(
+    'a wait asked for while a cancelled one lets go starts after it',
+    () async {
+      // Handing back the cancelled one would end the new wait before it began;
+      // starting beside it would let the old release call the new connect off.
+      final client = clientFor(BlePendingConnect.autoConnect);
+      final first = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.connects.isNotEmpty, 'the first connect');
+
+      final letGo = first.cancel();
+      final second = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      await letGo;
+
+      expect(identical(first, second), isFalse);
+      expect(await first.found, isFalse);
+      await _until(() => plugin.connects.length == 2, 'the second connect');
+      expect(log, ['connect $_id', 'disconnect $_id', 'connect $_id']);
+      plugin.comeInRange(_id);
+      expect(await second.found, isTrue);
+    },
+  );
+
   group('a link that keeps dropping', () {
     // The client gives up on a link that drops right after it comes up, twice
     // in a row ([FlipperClient.maxQuickDropStreak]). A host waiting for that
