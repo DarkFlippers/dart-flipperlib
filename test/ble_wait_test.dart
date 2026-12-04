@@ -47,8 +47,8 @@ class _Plugin extends uble.UniversalBlePlatform {
   /// Holds the next adapter read until completed, once.
   Completer<void>? holdState;
 
-  /// Adapter reads made, held ones included.
-  var stateReads = 0;
+  /// When each adapter read was made, held ones included.
+  final stateReads = <Duration>[];
 
   /// Holds every disconnect while set and until completed.
   Completer<void>? holdDisconnect;
@@ -73,7 +73,7 @@ class _Plugin extends uble.UniversalBlePlatform {
 
   @override
   Future<uble.AvailabilityState> getBluetoothAvailabilityState() async {
-    stateReads++;
+    stateReads.add(_clock.elapsed);
     final hold = holdState;
     holdState = null;
     if (hold != null) await hold.future;
@@ -136,6 +136,13 @@ class _Platform extends UniversalBlePlatformBase {
 
   /// How long each link's close takes.
   var closeTakes = Duration.zero;
+
+  /// What [readAccess] answers instead of reading the plugin, while set: the
+  /// Android permission an adapter state cannot show.
+  BleAccess? access;
+
+  @override
+  Future<BleAccess> readAccess() async => access ?? super.readAccess();
 
   @override
   String get platformLabel => 'test';
@@ -272,6 +279,24 @@ void main() {
 
     // Only the rearm period running out is armed again at once. A GATT error
     // or a refused permission retried without a pause is a hot loop.
+    // Called off while the failed attempt's probe is still being released:
+    // after one race and before the pause. The pause is not to wait out the
+    // gap, or a connect that called it off waits out [bleWaitLetGo].
+    test('a wait called off between two attempts ends at once', () async {
+      plugin.connectThrows = StateError('GATT 133');
+      final release = plugin.holdDisconnect = Completer<void>();
+      final wait = clientFor(BlePendingConnect.autoConnect)
+          .waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.disconnects.isNotEmpty, 'the release');
+
+      final cancelled = wait.cancel();
+      plugin.holdDisconnect = null;
+      release.complete();
+
+      await cancelled.timeout(const Duration(seconds: 2));
+      expect(await wait.found, isFalse);
+    });
+
     test('a pending connect that fails is tried again after the gap', () async {
       plugin.connectThrows = StateError('GATT 133');
       const gap = Duration(milliseconds: 250);
@@ -392,16 +417,16 @@ void main() {
       'an adapter that cannot be read is read again after the gap',
       () async {
         plugin.stateThrows = StateError('adapter busy');
-        final wait = clientFor(BlePendingConnect.autoConnect).waitForBleAddress(
-          _id,
-          rearm: _never,
-          gap: const Duration(milliseconds: 50),
-        );
+        const gap = Duration(milliseconds: 250);
+        final wait = clientFor(BlePendingConnect.autoConnect)
+            .waitForBleAddress(_id, rearm: _never, gap: gap);
 
         await _until(
           () => plugin.connects.isNotEmpty,
           'the read after the gap',
         );
+        // Not at once: an adapter that keeps throwing would be a hot loop.
+        expect(plugin.stateReads[1] - plugin.stateReads[0], greaterThan(gap));
         await wait.cancel();
       },
     );
@@ -412,7 +437,7 @@ void main() {
       final read = plugin.holdState = Completer<void>();
       final wait = clientFor(BlePendingConnect.autoConnect)
           .waitForBleAddress(_id, rearm: _never, gap: _never);
-      await _until(() => plugin.stateReads > 0, 'the read');
+      await _until(() => plugin.stateReads.isNotEmpty, 'the read');
 
       final cancelled = wait.cancel();
       read.complete();
@@ -421,6 +446,46 @@ void main() {
       expect(await wait.found, isFalse);
       expect(plugin.connects, isEmpty);
     });
+
+    // Android's adapter state says on with the permission refused, so the
+    // wait reads the permission too: without it every pending connect fails
+    // while the host says it listens.
+    test('a refused permission is said, and not dialled', () async {
+      final client = clientFor(BlePendingConnect.autoConnect);
+      platform.access = BleAccess.denied;
+      final wait = client.waitForBleAddress(
+        _id,
+        rearm: _never,
+        gap: const Duration(milliseconds: 100),
+      );
+      await _until(() => !wait.radioOn.value, 'the refusal said');
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(plugin.connects, isEmpty, reason: 'read again, still refused');
+
+      platform.access = null;
+      await _until(() => plugin.connects.isNotEmpty, 'the read after a grant');
+      expect(wait.radioOn.value, isTrue);
+      await wait.cancel();
+    });
+
+    // CoreBluetooth says `unknown` for a moment at every launch: not a radio
+    // the host should call unavailable, and not one to dial either.
+    test(
+      'an adapter that reads `unknown` is neither unavailable nor dialled',
+      () async {
+        plugin.state = uble.AvailabilityState.unknown;
+        final wait = clientFor(BlePendingConnect.autoConnect)
+            .waitForBleAddress(_id, rearm: _never, gap: _never);
+        await _until(() => plugin.stateReads.isNotEmpty, 'the read');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(wait.radioOn.value, isTrue);
+        expect(plugin.connects, isEmpty);
+
+        plugin.setPower(uble.AvailabilityState.poweredOn);
+        await _until(() => plugin.connects.isNotEmpty, 'the connect once on');
+        await wait.cancel();
+      },
+    );
 
     test('`unknown` in passing does not end the pending connect', () async {
       final wait = clientFor(BlePendingConnect.autoConnect)
@@ -499,9 +564,47 @@ void main() {
       await client.connectBleAddress(_id);
 
       expect(clock.elapsed, greaterThanOrEqualTo(FlipperClient.bleWaitLetGo));
+      expect(
+        clock.elapsed,
+        lessThan(FlipperClient.bleWaitLetGo + const Duration(seconds: 3)),
+      );
       expect(platform.opened, hasLength(1), reason: 'and it went ahead');
       hung.complete();
       expect(await wait.found, isFalse);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'a new wait behind a release that hangs starts after the let-go bound',
+    () async {
+      // Its host says it waits from the moment it asks, so a wait held
+      // behind the old one for as long as the plugin hangs would be a row
+      // saying "waiting" with nothing listening.
+      final client = clientFor(BlePendingConnect.autoConnect);
+      final first = client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      await _until(() => plugin.connects.isNotEmpty, 'the pending connect');
+      final hung = plugin.holdDisconnect = Completer<void>();
+      addTearDown(() {
+        plugin.holdDisconnect = null;
+        if (!hung.isCompleted) hung.complete();
+      });
+      final reads = plugin.stateReads.length;
+
+      unawaited(first.cancel());
+      final clock = Stopwatch()..start();
+      client.waitForBleAddress(_id, rearm: _never, gap: _never);
+      while (plugin.stateReads.length == reads &&
+          clock.elapsed < const Duration(seconds: 15)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      expect(plugin.stateReads.length, greaterThan(reads));
+      expect(clock.elapsed, greaterThanOrEqualTo(FlipperClient.bleWaitLetGo));
+      expect(
+        clock.elapsed,
+        lessThan(FlipperClient.bleWaitLetGo + const Duration(seconds: 3)),
+      );
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );

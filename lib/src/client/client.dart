@@ -206,10 +206,12 @@ class FlipperClient {
   // from being a hot loop.
   static const Duration bleWaitGap = Duration(seconds: 60);
 
-  // How long a connect waits for a wait it called off to let go of the
-  // address. The release is the plugin's disconnect, which has been seen to
-  // hang; past this the connect goes ahead rather than holding the lifecycle
-  // chain - and every cable behind it - for as long as the plugin does.
+  // How long a connect, a new wait for the same address, or [dispose] waits
+  // for a wait it called off to let go of the address. Letting go can hang
+  // twice over: the plugin's disconnect has been seen to, and an adapter read
+  // queued behind other commands waits for all of them first. Past this the
+  // caller goes ahead rather than holding the lifecycle chain - and every
+  // cable behind it - for as long as the plugin does.
   static const Duration bleWaitLetGo = Duration(seconds: 5);
 
   FlipperClient() : _usb = usbPlatform, _ble = blePlatform;
@@ -1057,7 +1059,8 @@ class FlipperClient {
   /// One wait per address: a second call returns the one in flight, with the
   /// timings it was started with, unless that one has been cancelled. A
   /// connect to the same Flipper calls the wait off first, or Android would
-  /// hold two GATT clients for one device.
+  /// hold two GATT clients for one device - for [bleWaitLetGo] at most, after
+  /// which it goes ahead anyway.
   ///
   /// [rearm], [attempt] and [gap] default to [bleWaitRearm], [bleWaitAttempt]
   /// and [bleWaitGap], which say what each one is.
@@ -1074,7 +1077,9 @@ class FlipperClient {
     _bleWaits[id] = wait;
     // A cancelled one still letting go of the address is waited out first:
     // its release reaching the platform after this one's connect would call
-    // that connect off too.
+    // that connect off too. For [bleWaitLetGo] at most, as a connect does: a
+    // release that hangs would otherwise hold this one forever, with its host
+    // saying it waits while nothing listens.
     unawaited(_runBleWait(wait, after: running));
     return wait;
   }
@@ -1082,7 +1087,7 @@ class FlipperClient {
   Future<void> _runBleWait(FlipperBleWait wait, {FlipperBleWait? after}) async {
     var found = false;
     try {
-      if (after != null) await after.found;
+      if (after != null) await _letGo(after);
       found = await _waitForBleAddress(wait);
     } catch (e, st) {
       // Nothing in the wait throws by design, so this is for one that does:
@@ -1112,11 +1117,20 @@ class FlipperClient {
       // Through the platform, not the plugin, and before both subscriptions
       // below: see [BlePlatform.availabilityState] and
       // `plugin_reach_guard_test.dart`. Not raced against the cancel: the
-      // plugin's command queue bounds the read at ten seconds, and is global,
-      // so a connect would queue behind a slow read whatever this did.
+      // plugin's command queue is global, so a connect would queue behind a
+      // slow read whatever this did. It bounds the read at ten seconds once
+      // it runs, after whatever is queued ahead of it.
       final uble.AvailabilityState state;
+      var denied = false;
       try {
         state = await _ble.availabilityState();
+        // Android's adapter read cannot see a refused permission - see
+        // `AndroidBlePlatform.readAccess` - so every pending connect would fail
+        // while the host said it listens. Elsewhere this reads the same state
+        // again and says granted.
+        if (state == uble.AvailabilityState.poweredOn) {
+          denied = await _ble.readAccess() == BleAccess.denied;
+        }
       } catch (e) {
         // Said once per kind: it is read again after every gap for as long
         // as the host waits, and the host's row says only that it waits.
@@ -1129,14 +1143,27 @@ class FlipperClient {
         await wait._pause(wait._gap);
         continue;
       }
-      // The read can take the plugin's queue its ten seconds: a wait called
-      // off meanwhile does not go on to dial.
+      // The reads wait on the plugin's queue: a wait called off meanwhile
+      // does not go on to dial.
       if (wait.isCancelled) break;
       if (state == uble.AvailabilityState.unsupported) {
         Log.info('[BLE] wait for $id: no adapter on this machine');
         return false;
       }
-      wait._radioOn.value = state == uble.AvailabilityState.poweredOn;
+      // Unavailable only for an adapter known to be off or refused: not for
+      // `unknown` or `resetting`, which pass on their own, and CoreBluetooth
+      // says `unknown` for a moment at every launch.
+      wait._radioOn.value =
+          !denied &&
+          state != uble.AvailabilityState.poweredOff &&
+          state != uble.AvailabilityState.unauthorized;
+      if (denied) {
+        // A grant in the system settings raises no event: read again after
+        // the gap.
+        Log.info('[BLE] wait for $id: not allowed to use Bluetooth');
+        await wait._pause(wait._gap);
+        continue;
+      }
       if (state != uble.AvailabilityState.poweredOn) {
         // Never dialled with the radio off (qUnleashed#436). Read again after
         // the gap even without an event, so an adapter that came on
@@ -1267,7 +1294,14 @@ class FlipperClient {
       // pending connect.
       await uble.UniversalBle.disconnect(id);
     } catch (e) {
-      Log.info('[BLE] wait for $id: releasing the probe failed: $e');
+      // Kept: an address left pending stays on Android's auto-reconnect list
+      // and answers a later connect. Once per kind, as the failures above.
+      Log.warnOnce(
+        'ble-wait-release',
+        '[BLE] wait for $id: releasing the probe failed: $e',
+        cause: classifyConnectError(e).name,
+        causes: 3,
+      );
     }
   }
 
@@ -1925,13 +1959,15 @@ class FlipperBleWait {
   /// it now. False when the wait was called off, when this machine has no
   /// Bluetooth adapter, when the client stopped reconnecting this Flipper
   /// because its link kept dropping, or when the wait itself threw (logged
-  /// as an error). Never an error.
+  /// as an error). The future itself never completes with an error.
   Future<bool> get found => _found.future;
 
-  /// Whether the adapter is on, and the wait listening for the Flipper. False
-  /// while it is off, resetting, or not allowed to this app: the wait goes
-  /// on, and listens again once the adapter is on. True until the first read
-  /// says otherwise.
+  /// Whether Bluetooth is usable as far as the last read knows. False while
+  /// the adapter is off or this app is not allowed to use it - Android's
+  /// permission included, which its adapter state cannot show: the wait goes
+  /// on, and listens again once it can. True otherwise, including through an
+  /// adapter `unknown` or `resetting`, which pass on their own. Means
+  /// something only while [found] is pending.
   ValueListenable<bool> get radioOn => _radioOn;
 
   bool get isCancelled => _cancelled;
