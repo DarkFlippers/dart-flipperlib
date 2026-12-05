@@ -246,7 +246,15 @@ class FlipperSession {
     unawaited(
       _client.serialized(() async {
         if (gen != _sessionGen) return;
-        if (!_client.autoReconnect || !_mayAutoReconnect()) {
+        // Short-circuits as it did when it was one condition:
+        // `_mayAutoReconnect` counts the streak, so it is asked only when
+        // reconnecting is on at all.
+        final unstable = _client.autoReconnect && !_mayAutoReconnect();
+        if (!_client.autoReconnect || unstable) {
+          // Marked before the teardown, which reports the session gone
+          // before it has closed the link: a host that waits again on that
+          // report must already find the Flipper marked.
+          if (unstable) _client.onReconnectWithheld(this);
           await teardownLocked(reason);
           _client.onSessionEnded(this);
           return;

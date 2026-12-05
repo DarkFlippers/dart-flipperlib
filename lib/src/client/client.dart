@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:protobuf/protobuf.dart' as $pb;
 import 'package:universal_ble/universal_ble.dart' as uble;
 
@@ -187,6 +188,32 @@ class FlipperClient {
   // [FlipperBluetoothOffError].
   static const Duration bleAvailabilityWait = Duration(seconds: 5);
 
+  // [BlePendingConnect.autoConnect] and [BlePendingConnect.unbounded]: how
+  // long [waitForBleAddress] leaves one pending connect with the platform
+  // before calling it off and asking again. Not a deadline on the wait: a
+  // safety net for a pending connect the platform dropped without saying so,
+  // which would otherwise be waited on forever. Radio power changes are
+  // watched separately and end it at once.
+  static const Duration bleWaitRearm = Duration(hours: 1);
+
+  // [BlePendingConnect.poll] only: one attempt is this long, the same bound
+  // as a dial to a remembered device, and then [bleWaitGap] of nothing.
+  static const Duration bleWaitAttempt = Duration(seconds: 30);
+
+  // The pause between polled attempts, after a platform error anywhere, and
+  // between reads of an adapter that is not on and has not said it came on.
+  // A wait cannot fail, so an error is retried, and this is what keeps that
+  // from being a hot loop.
+  static const Duration bleWaitGap = Duration(seconds: 60);
+
+  // How long a connect, a new wait for the same address, or [dispose] waits
+  // for a wait it called off to let go of the address. Letting go can hang
+  // twice over: the plugin's disconnect has been seen to, and an adapter read
+  // queued behind other commands waits for all of them first. Past this the
+  // caller goes ahead rather than holding the lifecycle chain - and every
+  // cable behind it - for as long as the plugin does.
+  static const Duration bleWaitLetGo = Duration(seconds: 5);
+
   FlipperClient() : _usb = usbPlatform, _ble = blePlatform;
 
   /// A client over [usb], [ble] or both; either one left null is the host's
@@ -215,6 +242,14 @@ class FlipperClient {
 
   final Map<String, FlipperDevice> _devices = {};
   final Map<String, FlipperSession> _sessions = {};
+
+  /// The waits in flight, by canonical BLE id. See [waitForBleAddress].
+  final Map<String, FlipperBleWait> _bleWaits = {};
+
+  /// BLE ids whose session the client stopped reconnecting because the link
+  /// kept dropping ([maxQuickDropStreak]). A wait for one ends without
+  /// dialling, until a connect to it succeeds.
+  final Set<String> _unstableBle = {};
   final Map<FlipperSession, StreamSubscription<FlipperConnectionState>>
   _sessionWatches = {};
   final List<StreamSubscription<dynamic>> _activePipes = [];
@@ -992,6 +1027,292 @@ class FlipperClient {
     }
   }
 
+  /// Waits for the Flipper at [address] to come in range, for as long as it
+  /// takes, without holding anything else up.
+  ///
+  /// The wait finds the Flipper; it does not connect it. When the platform's
+  /// pending connect completes, that link is closed again at once,
+  /// [FlipperBleWait.found] completes with true after [reconnectSettle], and
+  /// the host then dials the address the usual way, with [connectBleAddress].
+  /// Two reasons, both in qUnleashed#529:
+  ///
+  /// - [connect] holds the client's lifecycle chain for the whole platform
+  ///   connect. A cable's open, its switch to CLI and fault recovery all
+  ///   queue behind it, so a connect with no end would freeze them. The wait
+  ///   takes no part in that chain and makes no session.
+  /// - With universal_ble's `autoConnect`, Android keeps its GATT client open
+  ///   after a drop and reconnects it by itself, which would race the
+  ///   session's own reconnect. The probe is the only link ever opened that
+  ///   way, and closing it also takes the address off the plugin's
+  ///   auto-reconnect list, before any session exists.
+  ///
+  /// Closing the probe costs little: the firmware restarts fast advertising,
+  /// every 80-100 ms, on each disconnect (`gap.c` in the firmware), so the
+  /// dial that follows finds it at once.
+  ///
+  /// How it waits is [BlePlatform.pendingConnect]. It never dials with the
+  /// radio off - on Android that is qUnleashed#436's null GATT - and a radio
+  /// switched off while waiting ends the pending connect, which is armed
+  /// again when the radio comes back. [FlipperBleWait.radioOn] says which of
+  /// the two it is doing, for a host that tells its user.
+  ///
+  /// One wait per address: a second call returns the one in flight, with the
+  /// timings it was started with, unless that one has been cancelled. A
+  /// connect to the same Flipper calls the wait off first, or Android would
+  /// hold two GATT clients for one device - for [bleWaitLetGo] at most, after
+  /// which it goes ahead anyway.
+  ///
+  /// [rearm], [attempt] and [gap] default to [bleWaitRearm], [bleWaitAttempt]
+  /// and [bleWaitGap], which say what each one is.
+  FlipperBleWait waitForBleAddress(
+    String address, {
+    Duration rearm = bleWaitRearm,
+    Duration attempt = bleWaitAttempt,
+    Duration gap = bleWaitGap,
+  }) {
+    final id = canonicalBleDeviceId(address);
+    final running = _bleWaits[id];
+    if (running != null && !running.isCancelled) return running;
+    final wait = FlipperBleWait._(id, rearm: rearm, attempt: attempt, gap: gap);
+    _bleWaits[id] = wait;
+    // A cancelled one still letting go of the address is waited out first:
+    // its release reaching the platform after this one's connect would call
+    // that connect off too. For [bleWaitLetGo] at most, as a connect does: a
+    // release that hangs would otherwise hold this one forever, with its host
+    // saying it waits while nothing listens.
+    unawaited(_runBleWait(wait, after: running));
+    return wait;
+  }
+
+  Future<void> _runBleWait(FlipperBleWait wait, {FlipperBleWait? after}) async {
+    var found = false;
+    try {
+      if (after != null) await _letGo(after);
+      found = await _waitForBleAddress(wait);
+    } catch (e, st) {
+      // Nothing in the wait throws by design, so this is for one that does:
+      // a wait that died has to say so and still end, or its host waits on
+      // it forever.
+      Log.error('[BLE] wait for ${wait.id} failed: $e\n$st');
+    } finally {
+      // Out of the map before it completes, so a host that dials on `true`
+      // does not find its own finished wait and call it off.
+      if (identical(_bleWaits[wait.id], wait)) _bleWaits.remove(wait.id);
+      wait._finish(found);
+    }
+  }
+
+  Future<bool> _waitForBleAddress(FlipperBleWait wait) async {
+    final id = wait.id;
+    if (_unstableBle.contains(id)) {
+      Log.info(
+        '[BLE] not waiting for $id: its link kept dropping, so the client '
+        'stopped reconnecting it',
+      );
+      return false;
+    }
+    final pending = _ble.pendingConnect;
+    Log.info('[BLE] waiting for $id to come in range (${pending.name})');
+    while (!wait.isCancelled) {
+      // Through the platform, not the plugin, and before both subscriptions
+      // below: see [BlePlatform.availabilityState] and
+      // `plugin_reach_guard_test.dart`. Not raced against the cancel: the
+      // plugin's command queue is global, so a connect would queue behind a
+      // slow read whatever this did. It bounds the read at ten seconds once
+      // it runs, after whatever is queued ahead of it.
+      final uble.AvailabilityState state;
+      var denied = false;
+      try {
+        state = await _ble.availabilityState();
+        // Android's adapter read cannot see a refused permission - see
+        // `AndroidBlePlatform.readAccess` - so every pending connect would fail
+        // while the host said it listens. Elsewhere this reads the same state
+        // again and says granted.
+        if (state == uble.AvailabilityState.poweredOn) {
+          denied = await _ble.readAccess() == BleAccess.denied;
+        }
+      } catch (e) {
+        // Said once per kind: it is read again after every gap for as long
+        // as the host waits, and the host's row says only that it waits.
+        Log.warnOnce(
+          'ble-wait-adapter',
+          '[BLE] wait for $id: adapter state unreadable: $e',
+          cause: '${e.runtimeType}',
+          causes: 3,
+        );
+        await wait._pause(wait._gap);
+        continue;
+      }
+      // The reads wait on the plugin's queue: a wait called off meanwhile
+      // does not go on to dial.
+      if (wait.isCancelled) break;
+      if (state == uble.AvailabilityState.unsupported) {
+        Log.info('[BLE] wait for $id: no adapter on this machine');
+        return false;
+      }
+      // Unavailable only for an adapter known to be off or refused: not for
+      // `unknown` or `resetting`, which pass on their own, and CoreBluetooth
+      // says `unknown` for a moment at every launch.
+      wait._radioOn.value =
+          !denied &&
+          state != uble.AvailabilityState.poweredOff &&
+          state != uble.AvailabilityState.unauthorized;
+      if (denied) {
+        // A grant in the system settings raises no event: read again after
+        // the gap.
+        Log.info('[BLE] wait for $id: not allowed to use Bluetooth');
+        await wait._pause(wait._gap);
+        continue;
+      }
+      if (state != uble.AvailabilityState.poweredOn) {
+        // Never dialled with the radio off (qUnleashed#436). Read again after
+        // the gap even without an event, so an adapter that came on
+        // without the stream saying so is not missed.
+        Log.info('[BLE] wait for $id: the adapter is ${state.name}');
+        final on = Completer<void>();
+        final watch = uble.UniversalBle.availabilityStream.listen((s) {
+          if (s == uble.AvailabilityState.poweredOn) fireOnce(on);
+        });
+        try {
+          await wait._race(on.future, wait._gap);
+        } finally {
+          await watch.cancel();
+        }
+        continue;
+      }
+
+      final off = Completer<void>();
+      final watch = uble.UniversalBle.availabilityStream.listen((s) {
+        // `unknown` is what some stacks say in passing. Only a state that
+        // means the radio is gone ends the pending connect.
+        if (s != uble.AvailabilityState.poweredOn &&
+            s != uble.AvailabilityState.unknown) {
+          fireOnce(off);
+        }
+      });
+      final _BleProbe outcome;
+      Object? error;
+      try {
+        final attempt = switch (pending) {
+          BlePendingConnect.autoConnect => uble.UniversalBle.connect(
+            id,
+            autoConnect: true,
+            timeout: wait._rearm,
+          ),
+          BlePendingConnect.unbounded => uble.UniversalBle.connect(
+            id,
+            timeout: wait._rearm,
+          ),
+          BlePendingConnect.poll => uble.UniversalBle.connect(
+            id,
+            timeout: wait._attempt,
+          ),
+        };
+        outcome =
+            await wait._unlessCancelled([
+              attempt.then(
+                (_) => _BleProbe.connected,
+                onError: (Object e) {
+                  error = e;
+                  return _BleProbe.failed;
+                },
+              ),
+              off.future.then((_) => _BleProbe.radioOff),
+            ]) ??
+            _BleProbe.cancelled;
+      } finally {
+        await watch.cancel();
+        // Whatever ended it - a throw included - the platform lets go of the
+        // address before anything else happens. A found Flipper is dialled by
+        // a session; a pending connect left behind would answer a later one;
+        // and on Android the address stays on the plugin's auto-reconnect
+        // list until this runs.
+        await _releaseBleProbe(id);
+      }
+      switch (outcome) {
+        case _BleProbe.connected:
+          Log.info('[BLE] $id is in range');
+          // The settle the session's own reconnect makes, for the same
+          // reason: CoreBluetooth still tearing the probe down wedges the
+          // connect that follows.
+          await Future<void>.delayed(reconnectSettle);
+          return !wait.isCancelled;
+        case _BleProbe.cancelled:
+          return false;
+        case _BleProbe.radioOff:
+          // [radioOn] is the next read's to set, which comes at once.
+          Log.info('[BLE] wait for $id: the radio went away');
+          continue;
+        case _BleProbe.failed:
+          final failure = error;
+          if (pending == BlePendingConnect.poll) {
+            // Out of range is what an attempt here usually ends in.
+            Log.info('[BLE] wait for $id: not in range ($failure)');
+          } else if (failure is TimeoutException) {
+            // The rearm period ran out: armed again at once. It is the only
+            // timeout that reaches here - universal_ble wraps every failure
+            // of the platform's connect in a `ConnectionException`, and
+            // throws a `TimeoutException` only for the timeout passed to it.
+            continue;
+          } else {
+            // A pending connect should not fail. Said once per kind of
+            // failure, and no more than three kinds, for the whole client:
+            // it is retried after every gap for as long as the host waits,
+            // and warnings reach the host's crash reporting. The kind is
+            // [classifyConnectError]'s, because the plugin wraps nearly
+            // every platform failure in one exception type.
+            Log.warnOnce(
+              'ble-wait',
+              '[BLE] wait for $id: the pending connect failed: $failure',
+              cause: failure == null
+                  ? 'none'
+                  : classifyConnectError(failure).name,
+              causes: 3,
+            );
+          }
+          await wait._pause(wait._gap);
+      }
+    }
+    return false;
+  }
+
+  /// Calls [wait] off and waits for it to let go, for [bleWaitLetGo] at most.
+  Future<void> _letGo(FlipperBleWait wait) => wait.cancel().timeout(
+    bleWaitLetGo,
+    onTimeout: () {
+      Log.warn(
+        '[BLE] the wait for ${wait.id} did not let go within '
+        '${bleWaitLetGo.inSeconds} s; going ahead',
+      );
+    },
+  );
+
+  Future<void> _releaseBleProbe(String id) async {
+    try {
+      // Always reaches the platform, connected or still pending: the plugin
+      // calls its native disconnect either way, which is what cancels a
+      // pending connect.
+      await uble.UniversalBle.disconnect(id);
+    } catch (e) {
+      // Kept: an address left pending stays on Android's auto-reconnect list
+      // and answers a later connect. Once per kind, as the failures above.
+      Log.warnOnce(
+        'ble-wait-release',
+        '[BLE] wait for $id: releasing the probe failed: $e',
+        cause: classifyConnectError(e).name,
+        causes: 3,
+      );
+    }
+  }
+
+  /// Called by a session whose link kept dropping, when it stops reconnecting
+  /// ([maxQuickDropStreak]). A wait for that Flipper ends without dialling
+  /// until a connect to it succeeds, or the client stopping would be undone by
+  /// the host's next wait.
+  void onReconnectWithheld(FlipperSession session) {
+    if (session.device.isBle) _unstableBle.add(session.device.id);
+  }
+
   /// Opens the link to [device] and makes its session the active one. An
   /// already connected session is reused (an instant swap); other live
   /// sessions are kept connected and warm.
@@ -1019,6 +1340,24 @@ class FlipperClient {
     if (_sessions.length >= maxSessions) {
       throw StateError(sessionLimitMessage);
     }
+    // A wait for this Flipper is called off first, and waited out: its
+    // pending connect and this one would be two GATT clients for one device
+    // on Android. The wait takes no part in the chain this runs on, so it
+    // cannot be waiting for it in turn.
+    //
+    // Every wait, not the one there when this began: a host can ask for
+    // another while this lets go of the first, and that one starts as soon
+    // as the first has let go. One still there after [_letGo] gave up on it
+    // is left, or this would never end.
+    for (
+      var wait = device.isBle ? _bleWaits[device.id] : null;
+      wait != null;
+      wait = _bleWaits[device.id]
+    ) {
+      Log.info('[BLE] connecting to ${device.id}; calling its wait off');
+      await _letGo(wait);
+      if (identical(_bleWaits[device.id], wait)) break;
+    }
     final previous = _active;
     final session = FlipperSession(this, device);
     _sessions[key] = session;
@@ -1044,6 +1383,8 @@ class FlipperClient {
       }
       rethrow;
     }
+    // A link that came up answers the client having stopped reconnecting it.
+    _unstableBle.remove(device.id);
     if (device.isUsb) _ensureUsbPresenceWatch();
     _emitSessions();
     return session;
@@ -1561,6 +1902,9 @@ class FlipperClient {
   // ── Shutdown ───────────────────────────────────────────────────────────────
 
   Future<void> dispose() async {
+    for (final wait in List.of(_bleWaits.values)) {
+      await _letGo(wait);
+    }
     await _usbPresenceSub?.cancel();
     _usbPresenceSub = null;
     await disconnectAll();
@@ -1581,6 +1925,96 @@ class FlipperClient {
     await _heardCtrl.close();
   }
 }
+
+/// A wait for one Flipper to come in range: see
+/// [FlipperClient.waitForBleAddress].
+class FlipperBleWait {
+  FlipperBleWait._(
+    this.id, {
+    required this._rearm,
+    required this._attempt,
+    required this._gap,
+  });
+
+  /// The address waited for, canonical.
+  final String id;
+
+  final Duration _rearm;
+  final Duration _attempt;
+  final Duration _gap;
+
+  bool _cancelled = false;
+
+  /// What [cancel] cuts short: one per race in flight, each gone when its race
+  /// ends. Not listeners on one shared future, because a listener cannot be
+  /// taken off a future again, and a wait that runs for days would keep one
+  /// for every race it ever ran.
+  final Set<void Function()> _onCancel = {};
+
+  final Completer<bool> _found = Completer<bool>();
+
+  final ValueNotifier<bool> _radioOn = ValueNotifier<bool>(true);
+
+  /// True once the Flipper answered and its probe link is closed again: dial
+  /// it now. False when the wait was called off, when this machine has no
+  /// Bluetooth adapter, when the client stopped reconnecting this Flipper
+  /// because its link kept dropping, or when the wait itself threw (logged
+  /// as an error). The future itself never completes with an error.
+  Future<bool> get found => _found.future;
+
+  /// Whether Bluetooth is usable as far as the last read knows. False while
+  /// the adapter is off or this app is not allowed to use it - Android's
+  /// permission included, which its adapter state cannot show: the wait goes
+  /// on, and listens again once it can. True otherwise, including through an
+  /// adapter `unknown` or `resetting`, which pass on their own. Means
+  /// something only while [found] is pending.
+  ValueListenable<bool> get radioOn => _radioOn;
+
+  bool get isCancelled => _cancelled;
+
+  /// Calls the wait off. Completes once the platform has let go of the
+  /// address, so a connect made after it does not meet the pending one.
+  Future<void> cancel() {
+    if (!_cancelled) {
+      _cancelled = true;
+      for (final cut in List.of(_onCancel)) {
+        cut();
+      }
+    }
+    return _found.future.then((_) {});
+  }
+
+  void _finish(bool found) => _found.complete(found);
+
+  /// The first of [futures] to complete, or null when [cancel] comes first.
+  Future<T?> _unlessCancelled<T>(List<Future<T>> futures) async {
+    if (_cancelled) return null;
+    final cut = Completer<T?>();
+    void onCancel() => cut.complete(null);
+    _onCancel.add(onCancel);
+    try {
+      return await Future.any<T?>([...futures, cut.future]);
+    } finally {
+      _onCancel.remove(onCancel);
+    }
+  }
+
+  /// Until [event] or for [limit], whichever is first, cut short by [cancel].
+  Future<void> _race(Future<void> event, Duration limit) async {
+    final elapsed = Completer<void>();
+    final timer = Timer(limit, elapsed.complete);
+    try {
+      await _unlessCancelled([event, elapsed.future]);
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  Future<void> _pause(Duration limit) => _race(Completer<void>().future, limit);
+}
+
+/// How one pending connect of a [FlipperBleWait] ended.
+enum _BleProbe { connected, failed, cancelled, radioOff }
 
 class FlipperCliChannel {
   FlipperCliChannel._(this._client, this._session, String backlog) {

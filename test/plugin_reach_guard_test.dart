@@ -343,6 +343,41 @@ void main() {
         reason: 'the `unsupported` arm no longer precedes the subscription',
       );
     });
+
+    test('the wait for a remembered Flipper gates both of its '
+        'subscriptions', () {
+      // Two subscriptions in one loop - one for the radio coming on, one for
+      // it going away under a pending connect - and one read above both.
+      // `expectGatedBy` finds the first; the second is the one a refactor
+      // would hoist above the read to subscribe once.
+      expectGatedBy('Future<bool> _waitForBleAddress(', ['availabilityStream']);
+      final body = bodyOf(
+        code['lib/src/client/client.dart']!,
+        'Future<bool> _waitForBleAddress(',
+      );
+      final gate = body.indexOf('_ble.availabilityState()');
+      expect(
+        body.lastIndexOf('UniversalBle.availabilityStream'),
+        greaterThan(gate),
+        reason:
+            'a subscription in the wait now runs before its availability '
+            'read, so it can be the first touch of the bluez backend.',
+      );
+      // Behavioural as well, in `ble_wait_test.dart`: a machine with no
+      // adapter ends the wait without subscribing. This is the half that is
+      // ordering.
+      final arm = body.indexOf('AvailabilityState.unsupported');
+      expect(
+        arm,
+        allOf(
+          greaterThan(gate),
+          lessThan(body.indexOf('UniversalBle.availabilityStream')),
+        ),
+        reason:
+            'the wait no longer returns on `unsupported` between its read and '
+            'its first subscription.',
+      );
+    });
   });
 
   // Not about initialisation, and here for the one property this file's
