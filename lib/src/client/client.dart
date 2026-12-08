@@ -1847,18 +1847,20 @@ class FlipperClient {
   // were a drop to the classifier and not to this, because this `contains` was
   // case-sensitive where the classifier lowercases first. qUnleashed#366.
   //
-  // The other two are this library's own prefixes, from a teardown and from a
-  // request pulled out of the queue, and are lowered for the same reason -
-  // what a sentence is capitalised like is not a fact about the link. The
-  // lowering is per-check on purpose: `namesLinkDrop` does its own, so neither
-  // depends on the other having happened.
+  // The other is this library's own prefix, from a teardown, and is lowered
+  // for the same reason - what a sentence is capitalised like is not a fact
+  // about the link. The lowering is per-check on purpose: `namesLinkDrop` does
+  // its own, so neither depends on the other having happened.
+  //
+  // A request pulled out of the queue is not a sentence of its own any more:
+  // it fails with its command's error, which is a drop or not by the rules
+  // above. A timeout is not - the Flipper stopped answering on a link that is
+  // still there.
   bool isLinkDropError(Object error) {
     if (error is FlipperTransportError) return true;
     if (error is StateError) {
       final lowered = error.message.toLowerCase();
-      return lowered.startsWith('disconnected') ||
-          lowered.startsWith('request dropped') ||
-          namesLinkDrop(error.message);
+      return lowered.startsWith('disconnected') || namesLinkDrop(error.message);
     }
     return false;
   }
