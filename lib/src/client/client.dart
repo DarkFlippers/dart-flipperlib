@@ -1848,10 +1848,10 @@ class FlipperClient {
   // case-sensitive where the classifier lowercases first. qUnleashed#366.
   //
   // The other is this library's own prefix, from a teardown or an in-place
-  // reconnect, and is lowered
-  // for the same reason - what a sentence is capitalised like is not a fact
-  // about the link. The lowering is per-check on purpose: `namesLinkDrop` does
-  // its own, so neither depends on the other having happened.
+  // reconnect, and is lowered for the same reason - what a sentence is
+  // capitalised like is not a fact about the link. The lowering is per-check on
+  // purpose: `namesLinkDrop` does its own, so neither depends on the other
+  // having happened.
   //
   // A request pulled out of the queue is not a sentence of its own any more:
   // it fails with its command's error, which is a drop or not by the rules
