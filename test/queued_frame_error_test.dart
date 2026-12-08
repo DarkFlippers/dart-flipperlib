@@ -25,34 +25,22 @@ class _Client extends FlipperClient {
   _Client(this._link);
 
   final Transport _link;
-  var _opened = 0;
-
-  /// The first open is the link; a reconnect after it finds nothing.
-  @override
-  Future<Transport> openTransport(FlipperDevice device) async {
-    if (_opened++ > 0) throw StateError('No Flipper to reconnect to');
-    return _link;
-  }
 
   @override
-  Future<void> stopScan() async {}
-
-  @override
-  Future<void> awaitRadioSettled() async {}
+  Future<Transport> openTransport(FlipperDevice device) async => _link;
 }
 
-/// Up, in RPC mode, and silent. Every write after the first [freeWrites]
+/// Up, in RPC mode, and silent. The write numbered [hold], counted from 0,
 /// waits for [gate], which holds the worker on that frame as a slow link
 /// would.
 class _Link extends Transport {
-  _Link({this.freeWrites = 1 << 30});
+  _Link({this.hold});
 
-  final int freeWrites;
+  final int? hold;
   final gate = Completer<void>();
-  var _writes = 0;
 
-  /// The frames handed to the link so far, the one [gate] holds included.
-  int get writes => _writes;
+  /// The frames handed to the link so far, a held one included.
+  var writes = 0;
 
   @override
   bool get supportsCli => false;
@@ -65,7 +53,7 @@ class _Link extends Transport {
 
   @override
   Future<void> rawWrite(Uint8List bytes) async {
-    if (_writes++ >= freeWrites) await gate.future;
+    if (writes++ == hold) await gate.future;
   }
 
   @override
@@ -75,19 +63,11 @@ class _Link extends Transport {
   Future<void> doClose() async {}
 }
 
-class _UsbSource extends UsbDiscoveredDevice {
-  @override
-  String get id => 'usb:1';
-
-  @override
-  String get name => 'Flipper Test';
-}
-
 final _device = FlipperDevice(
   id: 'usb:1',
   name: 'Flipper Test',
   link: FlipperLink.usb,
-  source: _UsbSource(),
+  source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
 );
 
 Main _write({required bool hasNext}) => Main(
@@ -111,28 +91,26 @@ void main() {
     final held = session.callRpcFrames(
       Main(systemPingRequest: PingRequest()),
       pipelined: false,
-      timeout: const Duration(milliseconds: 300),
+      timeout: const Duration(milliseconds: 100),
     );
     final upload = session.callRpcFramesMulti(
       (send) => send(_write(hasNext: false)),
       timeout: const Duration(milliseconds: 50),
     );
 
-    Object? failure;
-    try {
-      await upload;
-    } catch (error) {
-      failure = error;
-    }
+    await expectLater(
+      upload,
+      throwsA(
+        isA<TimeoutException>().having(
+          client.isLinkDropError,
+          'a link drop - so an upload restarted for it',
+          isFalse,
+        ),
+      ),
+    );
     // Had the frame gone out, its answer would time out as well - after it
     // was sent, not in the queue, which is the case here.
     expect(link.writes, 1, reason: 'only the request holding the worker');
-    expect(failure, isA<TimeoutException>());
-    expect(
-      client.isLinkDropError(failure!),
-      isFalse,
-      reason: 'the link never went, so an upload is not restarted for it',
-    );
 
     await expectLater(held, throwsA(isA<TimeoutException>()));
     await session.teardownLocked('test over');
@@ -142,7 +120,7 @@ void main() {
       'error, so it is restarted as a drop', () async {
     // The upload's first frame goes out; the second is held on the wire and
     // the third waits behind it in the queue when the link goes.
-    final link = _Link(freeWrites: 1);
+    final link = _Link(hold: 1);
     final client = _Client(link);
     final session = FlipperSession(client, _device);
     await session.establishLocked();
@@ -160,32 +138,27 @@ void main() {
     final drop = FlipperTransportError('BLE link lost');
     link.onTransportFault(drop);
 
-    Object? failure;
-    try {
-      await upload;
-    } catch (error) {
-      failure = error;
-    }
     // The link's error, with the frame on the wire named after it.
-    expect(
-      failure,
-      isA<FlipperTransportError>().having(
-        (e) => e.message,
-        'message',
-        startsWith('${drop.message}; active'),
+    await expectLater(
+      upload,
+      throwsA(
+        isA<FlipperTransportError>()
+            .having(
+              (e) => e.message,
+              'message',
+              startsWith('${drop.message}; active'),
+            )
+            .having(client.isLinkDropError, 'a link drop', isTrue),
       ),
     );
-    expect(client.isLinkDropError(failure!), isTrue);
     // Failed with the command when the link went, inside the reconnect: the
     // teardown after a reconnect that fails would fail it with the same
-    // error, but not before the settle is over.
+    // error, but not before the reconnect's settle is over.
     expect(session.isConnecting, isTrue);
 
-    // Lets the frame on the wire finish, and the reconnect fail and end the
-    // session, so that nothing outlives the test.
+    // Lets the frame on the wire finish, and ends the session: the reconnect
+    // then gives up after its settle rather than open the link again.
     link.gate.complete();
-    await Future<void>.delayed(
-      FlipperClient.reconnectSettle + const Duration(milliseconds: 100),
-    );
+    await session.teardownLocked('test over');
   });
 }

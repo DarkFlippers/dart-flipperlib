@@ -881,11 +881,7 @@ class FlipperSession {
         ? message
         : '$message; active ${active.describe()}';
     Log.error('[RPC] timeout: $detailed');
-    final timeout = TimeoutException(detailed);
-    final pending = _pendingRpc.remove(commandId);
-    _removeQueuedCommand(commandId, timeout);
-    _releaseTxGroup(commandId);
-    pending?.completeError(timeout);
+    _failPendingById(commandId, TimeoutException(detailed));
   }
 
   void _failPendingById(int commandId, Object error) {
@@ -905,10 +901,7 @@ class FlipperSession {
   // awaiting sendFrame() must observe the failure instead of hanging.
   //
   // With the command's own [error], which is what the body rethrows: a
-  // timeout as a timeout, a lost link as the link's error. A sentence of this
-  // library's own for both had a caller take a Flipper that stopped answering
-  // for a link that went, and restart an upload into the session that was
-  // still waiting on it.
+  // timeout as a timeout, a lost link as the link's error.
   void _removeQueuedCommand(int commandId, Object error) {
     final removed = <QueuedRequest>[];
     _requestQueue.removeWhere((r) {

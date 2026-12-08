@@ -241,8 +241,7 @@ void main() {
   });
 
   group('an upload that fails for a reason a reconnect cannot fix', () {
-    // What a frame that waited too long to go out now fails with, rather
-    // than a `Request dropped:` sentence that read as a drop: the Flipper is
+    // What a frame that waited too long to go out fails with: the Flipper is
     // still there and still busy, and the session it would restart into is
     // the one waiting on it. queued_frame_error_test.dart covers the queue.
     test('is not restarted when the Flipper stops answering', () async {

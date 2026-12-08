@@ -1836,32 +1836,34 @@ class FlipperClient {
 
   // ── Link-drop retry support (used by storage transfers) ───────────────────
 
-  // True for failures caused by the link dying (as opposed to an RPC-level
-  // error from the firmware): these are the ones an automatic reconnect can
-  // make whole again.
-  //
-  // The transport sentences go through `namesLinkDrop`, which is also what
-  // `classifyConnectError` matches them with - so this and the user-facing
-  // reading of the same condition cannot drift apart again. They had:
-  // `BLE transport closed` and `Cannot fetch device info: no active transport`
-  // were a drop to the classifier and not to this, because this `contains` was
-  // case-sensitive where the classifier lowercases first. qUnleashed#366.
-  //
-  // The other is this library's own prefix, from a teardown or an in-place
-  // reconnect, and is lowered for the same reason - what a sentence is
-  // capitalised like is not a fact about the link. The lowering is per-check on
-  // purpose: `namesLinkDrop` does its own, so neither depends on the other
-  // having happened.
-  //
-  // A request pulled out of the queue is not a sentence of its own any more:
-  // it fails with its command's error, which is a drop or not by the rules
-  // above. A timeout is not - the Flipper stopped answering on a link that is
-  // still there.
+  /// True for failures caused by the link dying (as opposed to an RPC-level
+  /// error from the firmware): these are the ones an automatic reconnect can
+  /// make whole again. A timeout is not one - the Flipper stopped answering on
+  /// a link that is still there.
+  ///
+  /// The error can arrive before the drop does: a request out on the link
+  /// fails first, and the session reports the link gone after it. The drop
+  /// always follows, because a transport whose write fails takes the link
+  /// down - see [Transport.rawWrite]. A caller can wait for it.
+  ///
+  /// The transport sentences go through `namesLinkDrop`, which is also what
+  /// `classifyConnectError` matches them with - so this and the user-facing
+  /// reading of the same condition cannot drift apart again. They had:
+  /// `BLE transport closed` and `Cannot fetch device info: no active
+  /// transport` were a drop to the classifier and not to this, because this
+  /// `contains` was case-sensitive where the classifier lowercases first.
+  /// qUnleashed#366.
+  ///
+  /// The other is this library's own prefix, from a teardown or an in-place
+  /// reconnect, and is lowered for the same reason - what a sentence is
+  /// capitalised like is not a fact about the link. The lowering is per-check
+  /// on purpose: `namesLinkDrop` does its own, so neither depends on the other
+  /// having happened.
   bool isLinkDropError(Object error) {
     if (error is FlipperTransportError) return true;
     if (error is StateError) {
-      final lowered = error.message.toLowerCase();
-      return lowered.startsWith('disconnected') || namesLinkDrop(error.message);
+      return error.message.toLowerCase().startsWith('disconnected') ||
+          namesLinkDrop(error.message);
     }
     return false;
   }
