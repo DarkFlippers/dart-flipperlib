@@ -1847,7 +1847,8 @@ class FlipperClient {
   // were a drop to the classifier and not to this, because this `contains` was
   // case-sensitive where the classifier lowercases first. qUnleashed#366.
   //
-  // The other is this library's own prefix, from a teardown, and is lowered
+  // The other is this library's own prefix, from a teardown or an in-place
+  // reconnect, and is lowered
   // for the same reason - what a sentence is capitalised like is not a fact
   // about the link. The lowering is per-check on purpose: `namesLinkDrop` does
   // its own, so neither depends on the other having happened.

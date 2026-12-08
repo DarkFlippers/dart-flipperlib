@@ -19,7 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// library's own, `Request dropped: <reason>`, which `isLinkDropError` took
 /// for a drop whatever the reason. So a Flipper that stopped answering read
 /// as a link that went: the upload restarted into the session still waiting
-/// on it, and a host told the user the Flipper was gone while it was there.
+/// on it, and a host took the Flipper for gone while it was there.
 /// qUnleashed#593.
 class _Client extends FlipperClient {
   _Client(this._link);
@@ -50,6 +50,9 @@ class _Link extends Transport {
   final int freeWrites;
   final gate = Completer<void>();
   var _writes = 0;
+
+  /// The frames handed to the link so far, the one [gate] holds included.
+  int get writes => _writes;
 
   @override
   bool get supportsCli => false;
@@ -121,6 +124,9 @@ void main() {
     } catch (error) {
       failure = error;
     }
+    // Had the frame gone out, its answer would time out as well - after it
+    // was sent, not in the queue, which is the case here.
+    expect(link.writes, 1, reason: 'only the request holding the worker');
     expect(failure, isA<TimeoutException>());
     expect(
       client.isLinkDropError(failure!),
@@ -149,6 +155,7 @@ void main() {
       ], eagerError: true);
     });
     await pumpEventQueue();
+    expect(link.writes, 2, reason: 'the first frame sent, the second held');
 
     final drop = FlipperTransportError('BLE link lost');
     link.onTransportFault(drop);
@@ -169,6 +176,10 @@ void main() {
       ),
     );
     expect(client.isLinkDropError(failure!), isTrue);
+    // Failed with the command when the link went, inside the reconnect: the
+    // teardown after a reconnect that fails would fail it with the same
+    // error, but not before the settle is over.
+    expect(session.isConnecting, isTrue);
 
     // Lets the frame on the wire finish, and the reconnect fail and end the
     // session, so that nothing outlives the test.

@@ -19,8 +19,9 @@ import 'package:flutter_test/flutter_test.dart';
 ///
 /// Those two sentences do not reach this catch today - every failure that does
 /// is either a `FlipperTransportError`, which matches by type, or carries a
-/// constant whole, because the request queue wraps a failed write and a
-/// teardown prefixes `Disconnected:`. What is pinned here is therefore the
+/// constant whole, because a failed write and a frame the link went under are
+/// both failed with a `FlipperTransportError`, and a teardown or a reconnect
+/// prefixes `Disconnected:`. What is pinned here is therefore the
 /// predicate's contract through the one path that acts on it, not a crash
 /// anybody saw: if a sentence that names a dropped link arrives, the upload
 /// restarts.
@@ -246,7 +247,7 @@ void main() {
     // the one waiting on it. queued_frame_error_test.dart covers the queue.
     test('is not restarted when the Flipper stops answering', () async {
       final client = _Flipper(
-        failAttemptOneWith: TimeoutException('timeout before TX'),
+        failAttemptOneWith: TimeoutException('Multi-frame RPC timeout'),
       );
 
       await expectLater(
