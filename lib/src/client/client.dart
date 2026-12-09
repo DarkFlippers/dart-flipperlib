@@ -91,7 +91,10 @@ class DeviceToken {
 /// command has to reach the Flipper the stream runs on rather than the one that
 /// happens to be on screen when the page closes.
 class FlipperSessionBinding {
-  const FlipperSessionBinding._(this._session) : _device = null, _alive = null;
+  const FlipperSessionBinding._(this._session)
+    : _device = null,
+      _alive = null,
+      _connecting = null;
 
   /// A binding to no session.
   ///
@@ -106,7 +109,8 @@ class FlipperSessionBinding {
   const FlipperSessionBinding.unbound()
     : _session = null,
       _device = null,
-      _alive = null;
+      _alive = null,
+      _connecting = null;
 
   /// A binding that names [device] without holding a session to it.
   ///
@@ -120,24 +124,45 @@ class FlipperSessionBinding {
   /// [run] still binds requests to nothing, because there is nothing to bind
   /// them to. This describes a device; it does not stand in for a session.
   ///
-  /// Always [isAlive]. A binding whose link went away is a different shape -
-  /// a device that is named and unreachable - and nothing needs to build one
-  /// yet; [FlipperSessionBinding.unbound] covers "no device" on its own.
+  /// [isAlive] unless [connecting], which describes the link being brought
+  /// back - an automatic reconnect - and reads [isConnecting] instead. A
+  /// binding whose link went away for good is a different shape again, and
+  /// [FlipperSessionBinding.unbound] answers its two flags - neither alive
+  /// nor connecting - though it names no device, where a real one still
+  /// would.
   @visibleForTesting
-  const FlipperSessionBinding.to(FlipperDevice device)
-    : _session = null,
-      _device = device,
-      _alive = true;
+  const FlipperSessionBinding.to(
+    FlipperDevice device, {
+    bool connecting = false,
+  }) : _session = null,
+       _device = device,
+       _alive = !connecting,
+       _connecting = connecting;
 
   final FlipperSession? _session;
   final FlipperDevice? _device;
   final bool? _alive;
+  final bool? _connecting;
 
   FlipperDevice? get device => _device ?? _session?.device;
 
   /// False once the bound link is gone. Requests made under a dead binding
   /// fail; they never retarget the device that is active now.
+  ///
+  /// False during an automatic reconnect as well, which [isConnecting] tells
+  /// apart from a link that is gone for good.
   bool get isAlive => _alive ?? _session?.isConnected ?? false;
+
+  /// The bound link is being brought up - after a drop, the automatic
+  /// reconnect, from the moment its recovery starts until the link is back or
+  /// the attempt has failed. Until the recovery starts it still reads
+  /// [isAlive].
+  ///
+  /// Neither alive nor gone: work bound here may yet succeed. A caller that
+  /// gave up on a binding that is not [isAlive] would give up on every
+  /// reconnect too - a whole upload stopped over a BLE drop the reconnect
+  /// repaired a second later. qUnleashed#615.
+  bool get isConnecting => _connecting ?? _session?.isConnecting ?? false;
 
   /// Runs [body] with every request it makes bound to this session.
   T run<T>(T Function() body) =>
@@ -1877,6 +1902,20 @@ class FlipperClient {
     bool healthy() => mode == FlipperMode.rpc && (transport?.isActive ?? false);
 
     if (healthy()) return true;
+    // Already over before the wait began: the active session is not connected
+    // and no session is connecting, so no event this wait could use is coming,
+    // and the stream below would sit out the whole timeout. A caller that asks
+    // once per item after the link has gone paid that timeout every time -
+    // thirty seconds per file left in a file manager batch. qUnleashed#615.
+    //
+    // Right after a fault the session still reads connected until its
+    // recovery runs, and an automatic reconnect reads connecting, so both
+    // still reach the wait below.
+    //
+    // Whether a session is connected is read off the active one, as `mode`
+    // below is; `isConnecting` asks every session. A task bound to a Flipper
+    // that is gone, while another one is active, still waits the timeout out.
+    if (!isConnected && !isConnecting) return false;
     final restored = Completer<bool>();
     final timer = Timer(timeout, () {
       if (!restored.isCompleted) restored.complete(false);
@@ -1887,11 +1926,19 @@ class FlipperClient {
     //
     // A terminal disconnect - no reconnect in progress - ends the wait early
     // rather than burning the whole timeout.
+    //
+    // `connecting` is not one. A reconnect raises two states on its way back:
+    // `reconnecting` as the link drops, then - after the settle - the
+    // `connecting` of the attempt itself, which does not repeat the flag. The
+    // second used to end the wait with `false` about 600 ms in, so an upload
+    // the link died under was never restarted: it failed while the reconnect
+    // that would have carried it was still under way. A reconnect that fails
+    // still ends it, with the plain disconnect it announces.
     final connSub = connectionStream.listen((state) {
       if (restored.isCompleted) return;
       if (state.mode == FlipperMode.rpc && healthy()) {
         restored.complete(true);
-      } else if (!state.connected && !state.reconnecting) {
+      } else if (!state.connected && !state.reconnecting && !state.connecting) {
         restored.complete(false);
       }
     });
