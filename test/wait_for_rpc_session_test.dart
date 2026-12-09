@@ -6,19 +6,158 @@ import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Waiting for the session to come back, which `storageWriteChunked` does
-/// before it restarts an upload the link died under.
+/// before it restarts an upload the link died under. qUnleashed#615.
 ///
-/// The wait ends early on a terminal disconnect - but only one it *hears*. A
-/// link that was already gone when the wait began sends no event, so the wait
-/// sat out its whole timeout, and a file manager batch asks once per file:
-/// thirty seconds per remaining file after the Flipper went away. qUnleashed#615.
+/// Two faults, one on each side of it:
 ///
-/// The two cases that must still wait are the ones the early answer could
-/// swallow: a session still reading connected while its fault recovery is
-/// queued, and one reconnecting. Each is driven to come back, so an early
-/// `false` fails it rather than looking like an ordinary timeout.
-class _Flipper extends FlipperClient {
-  _Flipper({this.connected = false, this.connecting = false});
+/// - **A link already gone** sends no event, so the wait sat out its whole
+///   timeout - and a file manager batch asks once per file: thirty seconds
+///   per remaining file after the Flipper went away. It is now answered at
+///   once.
+/// - **A reconnect** raises `connecting` on its way back, without the
+///   `reconnecting` flag of the drop before it, and the wait took that for a
+///   terminal disconnect: it answered `false` about 600 ms in, so the upload
+///   failed while the reconnect that would have carried it was under way.
+///
+/// The second is driven through a real session and a real reconnect, because
+/// a fake that only raises the final state - which the first version of this
+/// file had - cannot tell the two apart. The early answer is pinned with a
+/// fake as well, where the client's state can be set without a timing race.
+void main() {
+  // A thirty-second wait and a deadline well inside it: a case fails on the
+  // deadline if the wait runs its course.
+  const wait = Duration(seconds: 30);
+  const answerWithin = Duration(seconds: 5);
+
+  group('through a real reconnect', () {
+    test('an upload waits out a reconnect that takes a while', () async {
+      final client = _Reconnecting(takes: const Duration(milliseconds: 400));
+      await client.connect(_device);
+
+      final restored = await client.runTask(
+        FlipperRequestPriority.background,
+        () async {
+          client.links.first.onTransportFault(
+            FlipperTransportError('BLE link lost'),
+          );
+          await pumpEventQueue();
+          return client.waitForRpcSession(wait).timeout(answerWithin);
+        },
+      );
+
+      expect(restored, isTrue);
+      expect(client.links, hasLength(2), reason: 'it did reconnect');
+    });
+
+    test('a reconnect that fails still ends the wait early', () async {
+      final client = _Reconnecting(fails: true);
+      await client.connect(_device);
+
+      final restored = await client.runTask(
+        FlipperRequestPriority.background,
+        () async {
+          client.links.first.onTransportFault(
+            FlipperTransportError('BLE link lost'),
+          );
+          await pumpEventQueue();
+          return client.waitForRpcSession(wait).timeout(answerWithin);
+        },
+      );
+
+      expect(restored, isFalse);
+    });
+
+    // What the file manager asks after a file failed: is the Flipper this
+    // batch is bound to gone, or on its way back?
+    test('the binding says connecting while it reconnects, and neither once '
+        'the reconnect has failed', () async {
+      final client = _Reconnecting(
+        takes: const Duration(milliseconds: 400),
+        fails: true,
+      );
+      await client.connect(_device);
+
+      await client.runTask(FlipperRequestPriority.background, () async {
+        client.links.first.onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await pumpEventQueue();
+
+        final during = client.bindCurrentSession();
+        expect(during.isAlive, isFalse);
+        expect(during.isConnecting, isTrue);
+
+        expect(await client.waitForRpcSession(wait), isFalse);
+        final after = client.bindCurrentSession();
+        expect(after.isAlive, isFalse);
+        expect(after.isConnecting, isFalse);
+      });
+    });
+  });
+
+  group('the early answer', () {
+    test('is given at once when the link is already gone', () async {
+      final client = _Settable();
+
+      expect(
+        await client.waitForRpcSession(wait).timeout(answerWithin),
+        isFalse,
+      );
+    });
+
+    test('leaves a client that is connecting to the wait', () async {
+      final client = _Settable(connecting: true);
+
+      final answer = client.waitForRpcSession(wait);
+      await Future<void>.delayed(Duration.zero);
+      client.comeBack();
+
+      expect(await answer.timeout(answerWithin), isTrue);
+    });
+
+    test('leaves a session whose recovery is queued to the wait', () async {
+      final client = _Settable(connected: true);
+
+      final answer = client.waitForRpcSession(wait);
+      await Future<void>.delayed(Duration.zero);
+      client.comeBack();
+
+      expect(await answer.timeout(answerWithin), isTrue);
+    });
+  });
+}
+
+final _device = FlipperDevice(
+  id: 'usb:1',
+  name: 'Flipper Test',
+  link: FlipperLink.usb,
+  source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+);
+
+/// A client whose links are [_Link]s: the first opens at once, every later one
+/// - the reconnect - after [takes], or fails when [fails] is set.
+class _Reconnecting extends FlipperClient {
+  _Reconnecting({this.takes = Duration.zero, this.fails = false});
+
+  final Duration takes;
+  final bool fails;
+  final links = <_Link>[];
+
+  @override
+  Future<Transport> openTransport(FlipperDevice device) async {
+    if (links.isNotEmpty) {
+      await Future<void>.delayed(takes);
+      if (fails) throw FlipperTransportError('Flipper did not come back');
+    }
+    final link = _Link();
+    links.add(link);
+    return link;
+  }
+}
+
+/// A client whose state a case sets by hand, for the early answer.
+class _Settable extends FlipperClient {
+  _Settable({this.connected = false, this.connecting = false});
 
   bool connected;
   bool connecting;
@@ -36,12 +175,12 @@ class _Flipper extends FlipperClient {
   FlipperMode get mode => _back ? FlipperMode.rpc : FlipperMode.disconnected;
 
   @override
-  Transport? get transport => _back ? _LiveTransport() : null;
+  Transport? get transport => _back ? _Link() : null;
 
   @override
   Stream<FlipperConnectionState> get connectionStream => _states.stream;
 
-  /// The link is up again and speaking RPC, as the reconnect leaves it.
+  /// The link is up again and speaking RPC.
   void comeBack() {
     _back = true;
     connected = true;
@@ -56,7 +195,8 @@ class _Flipper extends FlipperClient {
   }
 }
 
-class _LiveTransport extends Transport {
+/// A link that is up, speaks RPC and does nothing.
+class _Link extends Transport {
   @override
   bool get supportsCli => false;
 
@@ -74,40 +214,4 @@ class _LiveTransport extends Transport {
 
   @override
   Future<void> doClose() async {}
-}
-
-void main() {
-  // A thirty-second wait and a one-second deadline on the answer: the case
-  // fails on the deadline if the wait runs its course.
-  const wait = Duration(seconds: 30);
-  const answerWithin = Duration(seconds: 1);
-
-  test('a link that is already gone is answered at once', () async {
-    final client = _Flipper();
-
-    expect(await client.waitForRpcSession(wait).timeout(answerWithin), isFalse);
-  });
-
-  test('a reconnect in progress is still waited for', () async {
-    final client = _Flipper(connecting: true);
-
-    final answer = client.waitForRpcSession(wait);
-    await Future<void>.delayed(Duration.zero);
-    client.comeBack();
-
-    expect(await answer.timeout(answerWithin), isTrue);
-  });
-
-  test(
-    'a session whose recovery is still queued is still waited for',
-    () async {
-      final client = _Flipper(connected: true);
-
-      final answer = client.waitForRpcSession(wait);
-      await Future<void>.delayed(Duration.zero);
-      client.comeBack();
-
-      expect(await answer.timeout(answerWithin), isTrue);
-    },
-  );
 }
