@@ -111,7 +111,10 @@ void main() {
         expect(during.isAlive, isFalse);
         expect(during.isConnecting, isTrue);
 
-        expect(await client.waitForRpcSession(wait), isFalse);
+        expect(
+          await client.waitForRpcSession(wait).timeout(answerWithin),
+          isFalse,
+        );
         final after = client.bindCurrentSession();
         expect(after.isAlive, isFalse);
         expect(after.isConnecting, isFalse);
