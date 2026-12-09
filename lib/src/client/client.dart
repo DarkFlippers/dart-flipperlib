@@ -1877,6 +1877,16 @@ class FlipperClient {
     bool healthy() => mode == FlipperMode.rpc && (transport?.isActive ?? false);
 
     if (healthy()) return true;
+    // Already over before the wait began: nothing is connected and nothing is
+    // reconnecting, so no event is coming to end it early, and the stream
+    // below would sit out the whole timeout. A file manager batch asks this
+    // once per file after the link has gone, which turned a lost Flipper into
+    // thirty seconds per remaining file - hours for a folder. qUnleashed#615.
+    //
+    // The window the comment above describes is not this: right after a fault
+    // the session still reads connected until its recovery runs, and an
+    // automatic reconnect reads connecting, so both still wait.
+    if (!isConnected && !isConnecting) return false;
     final restored = Completer<bool>();
     final timer = Timer(timeout, () {
       if (!restored.isCompleted) restored.complete(false);
