@@ -174,7 +174,8 @@ class FlipperBluetoothOffError implements Exception {
 /// user hit: the only caller that acts on the drop reading is
 /// `storageWriteChunked`, and every failure that reaches its catch today is
 /// either a `FlipperTransportError` (matched by type) or carries a constant
-/// whole - the request queue wraps a failed write, and a teardown prefixes
+/// whole - a failed write and a frame the link went under are both failed with
+/// a `FlipperTransportError`, and a teardown or a reconnect prefixes
 /// `Disconnected:`. Neither of the six sites is on that path. What the two
 /// readings disagreeing cost is the next caller, and a reword of either
 /// sentence away from the constants' case.

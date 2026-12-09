@@ -881,15 +881,12 @@ class FlipperSession {
         ? message
         : '$message; active ${active.describe()}';
     Log.error('[RPC] timeout: $detailed');
-    final pending = _pendingRpc.remove(commandId);
-    _removeQueuedCommand(commandId, 'timeout before TX');
-    _releaseTxGroup(commandId);
-    pending?.completeError(TimeoutException(detailed));
+    _failPendingById(commandId, TimeoutException(detailed));
   }
 
   void _failPendingById(int commandId, Object error) {
     final pending = _pendingRpc.remove(commandId);
-    _removeQueuedCommand(commandId, 'request failed');
+    _removeQueuedCommand(commandId, error);
     _releaseTxGroup(commandId);
     pending?.completeError(error);
   }
@@ -902,7 +899,10 @@ class FlipperSession {
 
   // Removed requests are failed, never dropped silently: a multi-frame body
   // awaiting sendFrame() must observe the failure instead of hanging.
-  void _removeQueuedCommand(int commandId, String reason) {
+  //
+  // With the command's own [error], which is what the body rethrows: a
+  // timeout as a timeout, a lost link as the link's error.
+  void _removeQueuedCommand(int commandId, Object error) {
     final removed = <QueuedRequest>[];
     _requestQueue.removeWhere((r) {
       if (r.frame.commandId != commandId) return false;
@@ -912,10 +912,10 @@ class FlipperSession {
     if (removed.isEmpty) return;
     Log.info(
       '[RPC] dropped ${removed.length} queued frame(s) '
-      'for cmdId=$commandId: $reason',
+      'for cmdId=$commandId: $error',
     );
     for (final request in removed) {
-      request.fail(StateError('Request dropped: $reason'));
+      request.fail(error);
     }
   }
 

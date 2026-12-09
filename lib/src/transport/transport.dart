@@ -155,6 +155,11 @@ abstract class Transport {
     _writePumpRunning = false;
   }
 
+  /// Sends [bytes]. One that cannot be sent on a transport still active must
+  /// take the link down - [onTransportFault] - before it throws: the session
+  /// reports a failed write as a link that dropped
+  /// (`FlipperClient.isLinkDropError`), and a caller told so waits for the
+  /// drop to follow.
   Future<void> rawWrite(Uint8List bytes);
 
   Future<void> writeAscii(String text) =>

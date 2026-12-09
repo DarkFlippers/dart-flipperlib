@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flipperlib/flipperlib.dart';
@@ -18,8 +19,9 @@ import 'package:flutter_test/flutter_test.dart';
 ///
 /// Those two sentences do not reach this catch today - every failure that does
 /// is either a `FlipperTransportError`, which matches by type, or carries a
-/// constant whole, because the request queue wraps a failed write and a
-/// teardown prefixes `Disconnected:`. What is pinned here is therefore the
+/// constant whole, because a failed write and a frame the link went under are
+/// both failed with a `FlipperTransportError`, and a teardown or a reconnect
+/// prefixes `Disconnected:`. What is pinned here is therefore the
 /// predicate's contract through the one path that acts on it, not a crash
 /// anybody saw: if a sentence that names a dropped link arrives, the upload
 /// restarts.
@@ -155,7 +157,6 @@ void main() {
       noActiveTransportMessage,
       transportClosedMessage,
       'Disconnected: link lost',
-      'Request dropped: session torn down',
     ]) {
       test('restarts after "$sentence"', () async {
         final file = _bytes(2000);
@@ -240,6 +241,23 @@ void main() {
   });
 
   group('an upload that fails for a reason a reconnect cannot fix', () {
+    // What a frame that waited too long to go out fails with: the Flipper is
+    // still there and still busy, and the session it would restart into is
+    // the one waiting on it. queued_frame_error_test.dart covers the queue.
+    test('is not restarted when the Flipper stops answering', () async {
+      final client = _Flipper(
+        failAttemptOneWith: TimeoutException('Multi-frame RPC timeout'),
+      );
+
+      await expectLater(
+        client.storageWriteChunked('/ext/nfc/x.nfc', _bytes(2000)),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      expect(client.attempts, hasLength(1));
+      expect(client.waits, 0);
+    });
+
     test('is not restarted and reaches the caller', () async {
       final client = _Flipper(
         failAttemptOneWith: FlipperRpcStorageNotExistException(
