@@ -20,9 +20,9 @@ import 'package:flutter_test/flutter_test.dart';
 ///   failed while the reconnect that would have carried it was under way.
 ///
 /// The second is driven through a real session and a real reconnect, because
-/// a fake that only raises the final state - which the first version of this
-/// file had - cannot tell the two apart. The early answer is pinned with a
-/// fake as well, where the client's state can be set without a timing race.
+/// a fake that only raises the final state cannot tell the two apart. The
+/// early answer is pinned with a fake as well, where the client's state can be
+/// set without a timing race.
 void main() {
   // A thirty-second wait and a deadline well inside it: a case fails on the
   // deadline if the wait runs its course.
@@ -30,7 +30,7 @@ void main() {
   const answerWithin = Duration(seconds: 5);
 
   group('through a real reconnect', () {
-    test('an upload waits out a reconnect that takes a while', () async {
+    test('the wait outlasts the `connecting` of a reconnect', () async {
       final client = _Reconnecting(takes: const Duration(milliseconds: 400));
       await client.connect(_device);
 
@@ -48,6 +48,30 @@ void main() {
       expect(restored, isTrue);
       expect(client.links, hasLength(2), reason: 'it did reconnect');
     });
+
+    // What an upload does: it asks the moment its write fails, before the
+    // session's recovery has run, so the wait sees the `reconnecting` of the
+    // drop as well. The case above asks after it, and sees only `connecting`.
+    test(
+      'a wait asked before the recovery runs sits through `reconnecting`',
+      () async {
+        final client = _Reconnecting(takes: const Duration(milliseconds: 400));
+        await client.connect(_device);
+
+        final restored = await client.runTask(
+          FlipperRequestPriority.background,
+          () {
+            client.links.first.onTransportFault(
+              FlipperTransportError('BLE link lost'),
+            );
+            return client.waitForRpcSession(wait).timeout(answerWithin);
+          },
+        );
+
+        expect(restored, isTrue);
+        expect(client.links, hasLength(2), reason: 'it did reconnect');
+      },
+    );
 
     test('a reconnect that fails still ends the wait early', () async {
       final client = _Reconnecting(fails: true);

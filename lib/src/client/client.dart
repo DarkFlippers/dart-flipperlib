@@ -127,8 +127,9 @@ class FlipperSessionBinding {
   /// [isAlive] unless [connecting], which describes the link being brought
   /// back - an automatic reconnect - and reads [isConnecting] instead. A
   /// binding whose link went away for good is a different shape again, and
-  /// [FlipperSessionBinding.unbound] already answers it: neither alive nor
-  /// connecting.
+  /// [FlipperSessionBinding.unbound] answers its two flags - neither alive
+  /// nor connecting - though it names no device, where a real one still
+  /// would.
   @visibleForTesting
   const FlipperSessionBinding.to(
     FlipperDevice device, {
@@ -153,13 +154,14 @@ class FlipperSessionBinding {
   bool get isAlive => _alive ?? _session?.isConnected ?? false;
 
   /// The bound link is being brought up - after a drop, the automatic
-  /// reconnect, from the moment the session notices until the link is back
-  /// or the attempt has failed.
+  /// reconnect, from the moment its recovery starts until the link is back or
+  /// the attempt has failed. Until the recovery starts it still reads
+  /// [isAlive].
   ///
   /// Neither alive nor gone: work bound here may yet succeed. A caller that
-  /// gives up on a binding that is not [isAlive] gives up on every reconnect
-  /// too, which is how the first fix for qUnleashed#615 stopped a whole
-  /// upload over a BLE drop the reconnect repaired a second later.
+  /// gave up on a binding that is not [isAlive] would give up on every
+  /// reconnect too - a whole upload stopped over a BLE drop the reconnect
+  /// repaired a second later. qUnleashed#615.
   bool get isConnecting => _connecting ?? _session?.isConnecting ?? false;
 
   /// Runs [body] with every request it makes bound to this session.
@@ -1910,9 +1912,9 @@ class FlipperClient {
     // recovery runs, and an automatic reconnect reads connecting, so both
     // still reach the wait below.
     //
-    // Only the active session is read, as `mode` below reads it. A task bound
-    // to a Flipper that is gone, while another one is active, still waits the
-    // timeout out.
+    // Whether a session is connected is read off the active one, as `mode`
+    // below is; `isConnecting` asks every session. A task bound to a Flipper
+    // that is gone, while another one is active, still waits the timeout out.
     if (!isConnected && !isConnecting) return false;
     final restored = Completer<bool>();
     final timer = Timer(timeout, () {
