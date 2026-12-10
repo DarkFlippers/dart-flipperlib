@@ -574,17 +574,16 @@ extension FlipperStorageApi on FlipperClient {
   /// False when it does not, or when [isCancelled] answers true, before the
   /// wait or during it.
   ///
-  /// The limit is the reconnect's own deadline, rather than a guess at how
-  /// long a reconnect takes: the 30 s this replaced gave up on reconnects that
-  /// were still allowed to succeed, when one dial alone can take 60 s. Both
-  /// are [reconnectWindow]. The deadline
-  /// runs from the fault, and no wait starts before it. A frame that fails
-  /// starts one as the transport reports the drop. Anything else starts when
-  /// the recovery fails it: once the lifecycle chain has got to it, or at the
-  /// deadline if the recovery was still queued. So the wait does not give up
-  /// before the reconnect's deadline, and a reconnect past its deadline can
-  /// no longer commit; one that ends sooner ends the wait with its own
-  /// outcome.
+  /// The limit is the reconnect's own deadline, rather than a guess at how long
+  /// a reconnect takes: the 30 s this replaced gave up on reconnects that were
+  /// still allowed to succeed, when one dial alone can take 60 s. Both are
+  /// [reconnectWindow]. The deadline runs from the fault, and no wait starts
+  /// before it. A frame that fails starts one as the transport reports the
+  /// drop. Anything else starts when the recovery fails it: once the lifecycle
+  /// chain has got to it, or at the deadline if the recovery was still queued.
+  /// So the wait does not give up before the reconnect's deadline, and a
+  /// reconnect past its deadline can no longer commit; one that ends sooner
+  /// ends the wait with its own outcome.
   ///
   /// A cancel is polled for, because [isCancelled] is a question and not an
   /// event. Without it a cancel pressed during the wait was seen only once

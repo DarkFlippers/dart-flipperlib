@@ -610,7 +610,8 @@ Future<void> _onFakeTime(Future<void> Function() body) async {
 void _fakeTimeTest(String name, Future<void> Function() body) =>
     test(name, () => _onFakeTime(body));
 
-/// What an automatic reconnect that ran out of its 1 s logs as it fails.
+/// What an automatic reconnect logs as it fails at its deadline, for a
+/// `reconnectTimeout` that reads as 1 s in whole seconds - 1 s, or 1.5 s.
 const _reconnectGaveUp =
     '[FlipperClient] reconnect failed: '
     'Reconnect to Flipper did not finish within 1s';

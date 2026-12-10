@@ -2238,10 +2238,6 @@ class FlipperCliChannel {
   }
 }
 
-// Coarse per-session connection lifecycle. `connecting` covers the whole
-// connect window (transport not yet committed); `connected` mirrors
-// `transport != null`. See FlipperSession._linkPhase.
-
 /// The reconnect's deadline as a length: how long after a fault the automatic
 /// reconnect may take, [FlipperClient.reconnectSettle] +
 /// [FlipperClient.reconnectTimeout]. A wait for the session that is this long
@@ -2253,3 +2249,7 @@ extension FlipperReconnectWindow on FlipperClient {
   Duration get reconnectWindow =>
       FlipperClient.reconnectSettle + reconnectTimeout;
 }
+
+// Coarse per-session connection lifecycle. `connecting` covers the whole
+// connect window (transport not yet committed); `connected` mirrors
+// `transport != null`. See FlipperSession._linkPhase.
