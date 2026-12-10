@@ -49,7 +49,8 @@ abstract class UniversalBleTransportBase extends Transport {
   // pairing. universal_ble's command queue otherwise applies a 10 s default that
   // killed the read while the user was still typing the PIN. This is generous on
   // purpose (PIN entry is slow); on expiry _runPairingSensitive just retries, so
-  // the effective wait is unbounded until the link drops or the user cancels.
+  // the wait has no bound of its own: it ends when the link drops or the
+  // connect is aborted (abortPendingConnect).
   static const Duration _pairingOpTimeout = Duration(minutes: 5);
   // Bound for a single ATT write callback before it is treated as lost.
   static const Duration _writeCallbackTimeout = Duration(seconds: 15);
@@ -112,10 +113,22 @@ abstract class UniversalBleTransportBase extends Transport {
     _liveByDevice[deviceId]?._onValueChange(charId, value, timestamp);
   }
 
-  // Aborts whatever platform connect is currently in flight, if any. Lets a
-  // user-initiated disconnect during the connect window unwind the attempt
-  // immediately instead of waiting out _connectTimeout.
-  static void abortPendingConnect() => _connectionOwner?._abortConnect();
+  // Aborts the connect to [deviceId] when that device's transport holds the
+  // platform link: a dial in flight stops at once, the PIN-entry loop ends,
+  // an encrypted setup step in open() that is waiting on the link wakes, and
+  // the platform is told to disconnect. The disconnect goes out whether or
+  // not a connect is still in flight - asking only while one is, is the
+  // caller's part ([FlipperSession.abortConnectInFlight]). Lets a disconnect
+  // during the connect window unwind the attempt at once, and ends an
+  // automatic reconnect that ran out of time.
+  //
+  // Only the owner's own device: the owner is whichever transport took the
+  // platform link last, and with two sessions that can be the other Flipper's
+  // live link. An abort meant for one session must not disconnect the other.
+  static void abortPendingConnect(String deviceId) {
+    final owner = _connectionOwner;
+    if (owner != null && owner._device.id == deviceId) owner._abortConnect();
+  }
 
   final BleDiscoveredDevice _device;
   final BleOps _ops;
@@ -184,21 +197,24 @@ abstract class UniversalBleTransportBase extends Transport {
   Completer<void>? _rpcActiveSignal;
 
   Completer<void>? _disconnectSignal;
-  // Completes when the user aborts an in-flight connect (see abortPendingConnect)
-  // so the platform connect await stops immediately. Live only for the duration
+  // Completes when abortPendingConnect aborts an in-flight connect, so the
+  // platform connect await stops immediately. Live only for the duration
   // of a platform connect await.
   Completer<void>? _connectAbort;
   // Live for the whole pairing reconnect loop in open(). First-time pairing can
   // drop the link by supervision timeout before the user finishes typing the
   // PIN; the loop reconnects and retries until pairing succeeds. This completer
-  // is fired when the user cancels (abortPendingConnect) so the loop stops
-  // reconnecting instead of retrying forever.
+  // is fired by abortPendingConnect - a disconnect or dispose during the
+  // connect window, `connectBleAddress` giving up on its dial, or an automatic
+  // reconnect running out of time - so the loop stops reconnecting instead of
+  // retrying forever.
   Completer<void>? _pairingAbort;
-  // Completed the instant the link drops (or the transport is closed) while
-  // open()/_subscribeRpcStatus are still setting up GATT, so every setup await
-  // aborts immediately instead of each waiting out its own multi-second
-  // timeout. Without this, a peer disconnect mid-setup wedged connect for the
-  // full 15 s GATT window even though the platform already reported the drop.
+  // Completed the instant the link drops (or the transport is closed, or the
+  // connect is aborted) while open() is in its encrypted setup steps, so
+  // every one of them aborts immediately instead of each waiting out its own
+  // multi-second timeout. Without this, a peer disconnect mid-setup
+  // wedged connect for the full 15 s GATT window even though the platform
+  // already reported the drop.
   Completer<void>? _setupGuard;
   bool _senderRunning = false;
   int _writeTimeoutStreak = 0;
@@ -274,12 +290,15 @@ abstract class UniversalBleTransportBase extends Transport {
   // in configure and tells the platform to stop the pending connection so
   // CoreBluetooth/BlueZ does not keep it pending in the background.
   void _abortConnect() {
-    final abort = _connectAbort;
-    if (abort != null && !abort.isCompleted) abort.complete();
+    fireOnce(_connectAbort);
     // Also stop the pairing reconnect loop so a cancel during PIN entry does not
     // immediately reconnect and retry.
-    final pairing = _pairingAbort;
-    if (pairing != null && !pairing.isCompleted) pairing.complete();
+    fireOnce(_pairingAbort);
+    // And wake a setup step that is waiting on the link. The disconnect below
+    // would wake it too, but only once the platform reports the link down, and
+    // a link that is up and not answering can take its time over that - while
+    // the step waits out a five-minute pairing timeout and then retries.
+    fireOnce(_setupGuard);
     unawaited(
       _ops.disconnect(_device.id).catchError((Object e) {
         Log.error('[BLE] abort-connect cancel failed: $e');
@@ -293,14 +312,16 @@ abstract class UniversalBleTransportBase extends Transport {
     _connectionOwner = this;
     var aborted = false;
     final abort = _connectAbort = Completer<void>();
-    // The platform connect is intentionally NOT bounded by a timeout. First-time
-    // bonding and bonded-link re-encryption both happen inside this step and can
-    // take a long time (the OS may show a PIN prompt the user types at their own
-    // pace). A fixed timeout fired mid-bonding and the cleanup disconnect aborted
-    // it — on some platforms also dismissing the PIN dialog. A stuck/unreachable
-    // attempt is unwound only by the user (dialog Cancel -> abortPendingConnect)
-    // or by a newer attempt superseding this one. A genuine platform connect
-    // failure still throws out of the await below.
+    // This layer puts no timeout of its own on the platform connect;
+    // universal_ble bounds one dial at 60 s. First-time bonding and bonded-link
+    // re-encryption both happen inside this step and can take a long time (the
+    // OS may show a PIN prompt the user types at their own pace). A fixed
+    // timeout fired mid-bonding and the cleanup disconnect aborted it — on some
+    // platforms also dismissing the PIN dialog. A stuck/unreachable attempt is
+    // unwound by a disconnect during the connect window (dialog Cancel ->
+    // abortPendingConnect), by an automatic reconnect's deadline (the same
+    // abort), or by a newer attempt superseding this one. A genuine platform
+    // connect failure still throws out of the await below.
     final connectFuture = _ops.connect(deviceId);
     // If the abort wins the race, the connect future is left to settle on its
     // own (_abortConnect already cancelled it on the platform side); swallow its
@@ -575,8 +596,10 @@ abstract class UniversalBleTransportBase extends Transport {
     // dropped by the controller (supervision/pairing timeout, wasDisconnecting=
     // false) before the user finishes typing the PIN. Once the PIN is accepted
     // the OS stores the bond, so reconnecting and retrying eventually succeeds
-    // over an encrypted link. Loop until setup completes or the user cancels
-    // (Cancel -> abortPendingConnect -> _pairingAbort).
+    // over an encrypted link. Loop until setup completes or abortPendingConnect
+    // fires _pairingAbort: a disconnect during the connect window - the user's
+    // Cancel among them - or the deadline the session puts on an automatic
+    // reconnect (FlipperClient.reconnectTimeout).
     final pairingAbort = _pairingAbort = Completer<void>();
     try {
       var attempt = 0;
@@ -630,8 +653,9 @@ abstract class UniversalBleTransportBase extends Transport {
   // mid-flight (_setupGuard) instead of waiting out the full [timeout]. The
   // underlying op is left to settle on its own and its result is ignored. A
   // null [timeout] waits indefinitely (used for the pairing-sensitive steps,
-  // see _runPairingSensitive): the only thing that ends the wait is the op
-  // settling or the link actually dropping.
+  // see _runPairingSensitive): the only things that end the wait are the op
+  // settling and _setupGuard firing - the link dropping, or the connect being
+  // aborted.
   Future<T> _awaitSetup<T>(Future<T> op, [Duration? timeout]) {
     final guard = _setupGuard;
     if (guard == null) return timeout == null ? op : op.timeout(timeout);
@@ -674,20 +698,21 @@ abstract class UniversalBleTransportBase extends Transport {
   //
   // So we never tear the link down on that error: we just retry the op while
   // pairing is still in progress, waiting as long as the user needs to type the
-  // PIN. The loop ends only when the op finally succeeds (pairing done) or the
-  // link genuinely drops (_setupGuard, e.g. the user cancels the connect).
+  // PIN. The loop ends only when the op finally succeeds (pairing done) or
+  // _setupGuard fires: the link dropped, or the connect was aborted.
   Future<T> _runPairingSensitive<T>(Future<T> Function() op) async {
     var logged = false;
     while (true) {
       final guard = _setupGuard;
       if (guard == null || guard.isCompleted) {
-        // No active setup (or the link already dropped): run once, no retry.
+        // No active setup (or the guard already fired): run once, no retry.
         return _awaitSetup(op());
       }
       try {
         return await _awaitSetup(op());
       } on FlipperTransportError {
-        // _setupGuard fired: the link really dropped — propagate, do not loop.
+        // _setupGuard fired: the link dropped or the connect was aborted —
+        // propagate, do not loop.
         rethrow;
       } catch (e) {
         // Retry while pairing is in progress: either the device answered
@@ -853,10 +878,10 @@ abstract class UniversalBleTransportBase extends Transport {
   }
 
   // Re-establishes the platform link after it dropped mid-pairing, retrying
-  // until the link is back up (services rediscovered) or the user cancels.
-  // Returns true when the link is ready for another setup attempt, false if the
-  // user aborted. A fault clears the callbacks/ownership, so they are restored
-  // here before each connect.
+  // until the link is back up (services rediscovered) or the attempt is
+  // aborted. Returns true when the link is ready for another setup attempt,
+  // false if it was aborted. Ownership and the dispatch registration are set
+  // again before each connect rather than assumed to have survived the drop.
   Future<bool> _reconnectForPairing(
     String deviceId,
     Completer<void> pairingAbort,
@@ -910,6 +935,11 @@ abstract class UniversalBleTransportBase extends Transport {
       // link settles lower, every write sits above its ATT MTU and is promoted
       // to a long write.
       await applyMtu(deviceId);
+      // An abort that landed during the steps since the connect fired the
+      // guard of the setup attempt that already failed. The next attempt would
+      // get a guard of its own that no abort fires, and wait for a PIN that
+      // nobody is asked for.
+      if (pairingAbort.isCompleted) return false;
       _link = BleLinkState.connected;
       return true;
     }

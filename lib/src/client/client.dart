@@ -291,6 +291,30 @@ class FlipperClient {
 
   Future<void> _lifecycleChain = Future.value();
   bool autoReconnect = true;
+
+  /// How long an automatic reconnect may take before the session gives up on
+  /// it and ends.
+  ///
+  /// One platform dial and the setup after it: universal_ble bounds a dial at
+  /// 60 s, and the rest is for the scan stop and [radioSettle] before it and
+  /// the GATT setup on the new link. It starts after [reconnectSettle]. A
+  /// reconnect that has not finished by then fails - for BLE the pending
+  /// connect is aborted, as a user's cancel would abort it, and a step the
+  /// abort does not reach (a dial that began after the deadline, a discovery,
+  /// a step after the PIN-entry loop) fails once it returns; a USB open cannot
+  /// be cancelled, so the attempt fails once the open returns, or gives up at
+  /// [usbOpenTimeout] - and the session ends with a terminal disconnect, as
+  /// for any reconnect that fails.
+  ///
+  /// Only the automatic reconnect gets this deadline. A connect somebody
+  /// started can be sitting in a PIN prompt, and that person can cancel it;
+  /// nobody started this one, and nobody is watching it to cancel it. Without
+  /// it, a link that dropped again during the encrypted setup sent the
+  /// transport into its PIN-entry loop, which dials until the link is back -
+  /// for as long as the app runs, with the session reading `connecting` and
+  /// the client's lifecycle chain held the whole time. dart-flipperlib#41.
+  Duration reconnectTimeout = const Duration(seconds: 90);
+
   static const int maxSessions = 2;
 
   /// What `_connectLocked` throws once [maxSessions] links are held.
@@ -1893,29 +1917,64 @@ class FlipperClient {
     return false;
   }
 
-  // Waits until the client is back in RPC mode over a live transport (e.g.
-  // after an automatic reconnect), up to [timeout]. The transport check
-  // matters: right after a fault the mode still reads `rpc` for a moment while
-  // the recovery operation is queued, and trusting it would burn a retry on
-  // the dead session. A timeout is a result, not an exception.
-  Future<bool> waitForRpcSession(Duration timeout) async {
-    bool healthy() => mode == FlipperMode.rpc && (transport?.isActive ?? false);
+  // Waits until the session this caller talks to is back in RPC mode over a
+  // live transport (e.g. after an automatic reconnect), up to [timeout]. The
+  // transport check matters: right after a fault the mode still reads `rpc`
+  // for a moment while the recovery operation is queued, and trusting it would
+  // burn a retry on the dead session. A timeout is a result, not an exception.
+  //
+  // A task bound to a session waits on that session alone: its state and its
+  // own events. Asking the facade instead - which answers for the active
+  // session - left a task bound to the other Flipper deaf to its own
+  // reconnect: it heard none of its events, and waited out the whole timeout
+  // after its Flipper had come back. dart-flipperlib#39.
+  //
+  // A caller outside a task - or in one bound to no session - follows the
+  // active session, through the facade, whose stream is re-piped when the
+  // active session changes.
+  Future<bool> waitForRpcSession(Duration timeout) {
+    final bound = _boundSession;
+    if (bound == null) {
+      return _waitForRpc(
+        timeout,
+        healthy: () =>
+            mode == FlipperMode.rpc && (transport?.isActive ?? false),
+        // `isConnecting` asks every session; the rest is the active one's.
+        over: () => !isConnected && !isConnecting,
+        states: connectionStream,
+      );
+    }
+    return _waitForRpc(
+      timeout,
+      healthy: () =>
+          bound.mode == FlipperMode.rpc && (bound.transport?.isActive ?? false),
+      // A retired session is neither connected nor connecting, so a task
+      // whose Flipper has gone for good is answered here, without listening
+      // to a stream that is closed. A wait already listening when its session
+      // retires hears the terminal disconnect, which every way of retiring a
+      // session announces before it closes the stream.
+      over: () => !bound.isConnected && !bound.isConnecting,
+      states: bound.connectionCtrl.stream,
+    );
+  }
 
+  Future<bool> _waitForRpc(
+    Duration timeout, {
+    required bool Function() healthy,
+    required bool Function() over,
+    required Stream<FlipperConnectionState> states,
+  }) async {
     if (healthy()) return true;
-    // Already over before the wait began: the active session is not connected
-    // and no session is connecting, so no event this wait could use is coming,
-    // and the stream below would sit out the whole timeout. A caller that asks
-    // once per item after the link has gone paid that timeout every time -
-    // thirty seconds per file left in a file manager batch. qUnleashed#615.
+    // Already over before the wait began: not connected and not connecting,
+    // so no event this wait could use is coming, and the stream below would
+    // sit out the whole timeout. A caller that asks once per item after the
+    // link has gone paid that timeout every time - thirty seconds per file
+    // left in a file manager batch. qUnleashed#615.
     //
     // Right after a fault the session still reads connected until its
     // recovery runs, and an automatic reconnect reads connecting, so both
     // still reach the wait below.
-    //
-    // Whether a session is connected is read off the active one, as `mode`
-    // below is; `isConnecting` asks every session. A task bound to a Flipper
-    // that is gone, while another one is active, still waits the timeout out.
-    if (!isConnected && !isConnecting) return false;
+    if (over()) return false;
     final restored = Completer<bool>();
     final timer = Timer(timeout, () {
       if (!restored.isCompleted) restored.complete(false);
@@ -1934,7 +1993,7 @@ class FlipperClient {
     // the link died under was never restarted: it failed while the reconnect
     // that would have carried it was still under way. A reconnect that fails
     // still ends it, with the plain disconnect it announces.
-    final connSub = connectionStream.listen((state) {
+    final connSub = states.listen((state) {
       if (restored.isCompleted) return;
       if (state.mode == FlipperMode.rpc && healthy()) {
         restored.complete(true);

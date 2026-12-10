@@ -5,8 +5,9 @@ import 'package:flipperlib/flipperlib.dart';
 import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Waiting for the session to come back, which `storageWriteChunked` does
-/// before it restarts an upload the link died under. qUnleashed#615.
+/// Waiting for the session to come back, which `storageWriteChunked` and
+/// `storageReadChunked` do before they go on with a transfer the link died
+/// under. qUnleashed#615.
 ///
 /// Two faults, one on each side of it:
 ///
@@ -23,6 +24,11 @@ import 'package:flutter_test/flutter_test.dart';
 /// a fake that only raises the final state cannot tell the two apart. The
 /// early answer is pinned with a fake as well, where the client's state can be
 /// set without a timing race.
+///
+/// And a third, with two Flippers: a task bound to the one that is not active
+/// asked the facade, which answers for the active one. It heard none of its
+/// own Flipper's events and waited out the whole timeout after that Flipper
+/// had come back, or after it had gone for good. dart-flipperlib#39.
 void main() {
   // A thirty-second wait and a deadline well inside it: a case fails on the
   // deadline if the wait runs its course.
@@ -91,6 +97,44 @@ void main() {
       expect(restored, isFalse);
     });
 
+    // Outside a task the wait follows the active session through the facade,
+    // whose stream is a different one from the session's own: the two cases
+    // above, again, down that path.
+    test('outside a task, the wait outlasts a reconnect', () async {
+      final client = _Reconnecting(takes: const Duration(milliseconds: 400));
+      await client.connect(_device);
+
+      client.links.first.onTransportFault(
+        FlipperTransportError('BLE link lost'),
+      );
+      final restored = await client
+          .waitForRpcSession(wait)
+          .timeout(answerWithin);
+
+      expect(restored, isTrue);
+      expect(client.links, hasLength(2), reason: 'it did reconnect');
+    });
+
+    test(
+      'outside a task, a reconnect that fails ends the wait early',
+      () async {
+        final client = _Reconnecting(
+          takes: const Duration(milliseconds: 400),
+          fails: true,
+        );
+        await client.connect(_device);
+
+        client.links.first.onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        final restored = await client
+            .waitForRpcSession(wait)
+            .timeout(answerWithin);
+
+        expect(restored, isFalse);
+      },
+    );
+
     // What the file manager asks after a file failed: is the Flipper this
     // batch is bound to gone, or on its way back?
     test('the binding says connecting while it reconnects, and neither once '
@@ -119,6 +163,87 @@ void main() {
         expect(after.isAlive, isFalse);
         expect(after.isConnecting, isFalse);
       });
+    });
+  });
+
+  // A is bound and B is active. B stays in CLI, so nothing the active session
+  // says - its mode, its events - can stand in for A's.
+  group('a task bound to the Flipper that is not active', () {
+    test('hears its own Flipper come back', () async {
+      final client = _TwoFlippers(takes: const Duration(milliseconds: 400));
+      final binding = await client.bindAThenActivateB();
+
+      final restored = await binding.run(() {
+        client
+            .linksOf(_device)
+            .first
+            .onTransportFault(FlipperTransportError('BLE link lost'));
+        return client.waitForRpcSession(wait).timeout(answerWithin);
+      });
+
+      expect(restored, isTrue);
+      expect(client.linksOf(_device), hasLength(2), reason: 'A reconnected');
+      expect(client.connectedDevice, _other, reason: 'B is still in front');
+    });
+
+    test('hears its own Flipper\'s reconnect fail', () async {
+      final client = _TwoFlippers(
+        takes: const Duration(milliseconds: 400),
+        fails: true,
+      );
+      final binding = await client.bindAThenActivateB();
+
+      final restored = await binding.run(() {
+        client
+            .linksOf(_device)
+            .first
+            .onTransportFault(FlipperTransportError('BLE link lost'));
+        return client.waitForRpcSession(wait).timeout(answerWithin);
+      });
+
+      expect(restored, isFalse);
+    });
+
+    // The early answer, for a task whose Flipper is already gone while the
+    // other one is connected: the facade reads connected, so it used to wait.
+    test('is answered at once when its Flipper is already gone', () async {
+      final client = _TwoFlippers(fails: true);
+      final binding = await client.bindAThenActivateB();
+
+      client
+          .linksOf(_device)
+          .first
+          .onTransportFault(FlipperTransportError('BLE link lost'));
+      final retiring = Stopwatch()..start();
+      while (client.sessions.length > 1) {
+        if (retiring.elapsed > answerWithin) fail('A was never retired');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      final restored = await binding.run(
+        () => client.waitForRpcSession(wait).timeout(answerWithin),
+      );
+
+      expect(restored, isFalse);
+    });
+
+    // What the wait is for: a read on A, from a task bound to A while B is in
+    // front, carried through A's reconnect by the read's own restart.
+    // dart-flipperlib#42 on top of #39 - the app's own retries go once this
+    // holds.
+    test('carries a read on its own Flipper through its reconnect', () async {
+      final client = _TwoFlippers(takes: const Duration(milliseconds: 400));
+      final binding = await client.bindAThenActivateB();
+
+      final bytes = await binding.run(() {
+        client.dropNextRead = true;
+        return client.storageReadChunked('/ext/x').timeout(answerWithin);
+      });
+
+      expect(bytes, client.file);
+      expect(client.reads, [0, 0], reason: 'the lost window, asked again');
+      expect(client.linksOf(_device), hasLength(2), reason: 'A reconnected');
+      expect(client.connectedDevice, _other, reason: 'B is still in front');
     });
   });
 
@@ -161,6 +286,13 @@ final _device = FlipperDevice(
   source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
 );
 
+final _other = FlipperDevice(
+  id: 'usb:2',
+  name: 'Flipper Other',
+  link: FlipperLink.usb,
+  source: DesktopUsbDiscoveredDevice('usb:2', 'Flipper Other'),
+);
+
 /// A client whose links are [_Link]s: the first opens at once, every later one
 /// - the reconnect - after [takes], or fails when [fails] is set.
 class _Reconnecting extends FlipperClient {
@@ -178,6 +310,90 @@ class _Reconnecting extends FlipperClient {
     }
     final link = _Link();
     links.add(link);
+    return link;
+  }
+}
+
+/// Two Flippers: [_device], A, speaks RPC, and [_other], B, stays in CLI.
+/// Each first link opens at once; every later one - A's reconnect - after
+/// [takes], or fails when [fails] is set.
+///
+/// A storage read is answered here with [file], in one frame - unless
+/// [dropNextRead] is set, when A's link goes down under it.
+class _TwoFlippers extends FlipperClient {
+  _TwoFlippers({this.takes = Duration.zero, this.fails = false});
+
+  final Duration takes;
+  final bool fails;
+  final _links = <String, List<_Link>>{};
+
+  final file = List<int>.generate(3000, (i) => i & 0xff);
+  bool dropNextRead = false;
+
+  /// The offset of every read window asked for.
+  final reads = <int>[];
+
+  @override
+  Future<List<Main>> callRpcFrames(
+    Main request, {
+    Duration timeout = const Duration(seconds: 8),
+    FlipperRequestPriority priority = FlipperRequestPriority.unattended,
+    void Function(Main frame)? onFrame,
+    void Function()? onSent,
+    bool retainFrames = true,
+    bool interleavable = false,
+    bool pipelined = true,
+  }) async {
+    if (!request.hasStorageReadRequest()) {
+      return super.callRpcFrames(
+        request,
+        timeout: timeout,
+        priority: priority,
+        onFrame: onFrame,
+        onSent: onSent,
+        retainFrames: retainFrames,
+        interleavable: interleavable,
+        pipelined: pipelined,
+      );
+    }
+    reads.add(request.storageReadRequest.offset);
+    await Future<void>.delayed(Duration.zero);
+    if (dropNextRead) {
+      dropNextRead = false;
+      final lost = FlipperTransportError('BLE link lost');
+      linksOf(_device).last.onTransportFault(lost);
+      throw lost;
+    }
+    onFrame?.call(
+      Main()
+        ..storageReadResponse = (ReadResponse()
+          ..ranged = true
+          ..file = (File()..data = file)),
+    );
+    return const [];
+  }
+
+  List<_Link> linksOf(FlipperDevice device) => _links[device.id] ?? const [];
+
+  /// Connects A, binds it, then connects B, which takes the front.
+  Future<FlipperSessionBinding> bindAThenActivateB() async {
+    await connect(_device);
+    final binding = bindCurrentSession();
+    await connect(_other);
+    return binding;
+  }
+
+  @override
+  Future<Transport> openTransport(FlipperDevice device) async {
+    final held = _links.putIfAbsent(device.id, () => []);
+    if (held.isNotEmpty) {
+      await Future<void>.delayed(takes);
+      if (fails) throw FlipperTransportError('Flipper did not come back');
+    }
+    final link = _Link(
+      device.id == _other.id ? FlipperMode.cli : FlipperMode.rpc,
+    );
+    held.add(link);
     return link;
   }
 }
@@ -222,13 +438,16 @@ class _Settable extends FlipperClient {
   }
 }
 
-/// A link that is up, speaks RPC and does nothing.
+/// A link that is up, comes up in [initialMode] - RPC unless said otherwise -
+/// and does nothing.
 class _Link extends Transport {
+  _Link([this.initialMode = FlipperMode.rpc]);
+
   @override
   bool get supportsCli => false;
 
   @override
-  FlipperMode get initialMode => FlipperMode.rpc;
+  final FlipperMode initialMode;
 
   @override
   Future<void> open() async {}

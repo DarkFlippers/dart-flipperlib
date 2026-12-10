@@ -102,7 +102,7 @@ class FlipperSession {
   void abortConnectInFlight() {
     if (_linkPhase != LinkPhase.connecting) return;
     if (device.isBle) {
-      UniversalBleTransportBase.abortPendingConnect();
+      UniversalBleTransportBase.abortPendingConnect(device.id);
     }
   }
 
@@ -111,7 +111,45 @@ class FlipperSession {
   // Opens a transport and commits the session. Runs on the client's lifecycle
   // chain; _reconnectLocked keeps the queue and the device-info cache alive
   // across re-establishment.
-  Future<FlipperDevice> establishLocked() async {
+  //
+  // [within] is a deadline on the whole attempt, which only the automatic
+  // reconnect gives - see [FlipperClient.reconnectTimeout]. When it passes, a
+  // BLE attempt is aborted through [abortConnectInFlight]: a dial in progress
+  // fails, and so does the transport's PIN-entry loop. What the abort cannot
+  // reach - nothing dialling yet, a USB open, a step past the last one it can
+  // fail - is stopped at the checks in [_establishLocked], so an attempt never
+  // commits after its deadline.
+  //
+  // Only while the attempt is still connecting: one that already failed, and
+  // is closing its transport when the deadline passes, keeps its own error.
+  Future<FlipperDevice> establishLocked({Duration? within}) async {
+    if (within == null) return _establishLocked(() => false);
+    var expired = false;
+    final deadline = Timer(within, () {
+      if (_linkPhase != LinkPhase.connecting) return;
+      expired = true;
+      Log.warn(
+        '[FlipperClient] reconnect to ${device.name} did not finish within '
+        '${within.inSeconds}s; giving up',
+      );
+      abortConnectInFlight();
+    });
+    try {
+      return await _establishLocked(() => expired);
+    } catch (error) {
+      if (!expired) rethrow;
+      // What the abort leaves behind is "BLE connect aborted", which reads as
+      // somebody's cancel. Nobody cancelled.
+      throw FlipperTransportError(
+        'Reconnect to ${device.name} did not finish within '
+        '${within.inSeconds}s',
+      );
+    } finally {
+      deadline.cancel();
+    }
+  }
+
+  Future<FlipperDevice> _establishLocked(bool Function() expired) async {
     // A running scan competes with the connection for the radio. stopScan
     // returns once the platform scan is torn down; the settle then lets the
     // radio come free before the link is claimed.
@@ -129,14 +167,30 @@ class FlipperSession {
       '(${device.link.name}:${device.id})',
     );
     Transport? transport;
+    // An abort that came too late to fail the step it landed in. Before
+    // `open`: the deadline passed before the dial took the platform link,
+    // with nothing to abort yet, or during discovery after it, where the abort
+    // only sends a disconnect - and `open` would start a PIN-entry loop the
+    // abort is already past. After `open`: past its PIN-entry loop the abort
+    // only sends a disconnect too, which the platform may not have reported
+    // yet, and committing the link would report a reconnect the deadline had
+    // given up on, then lose it to that disconnect.
+    void stopAtDeadline() {
+      if (expired()) {
+        throw FlipperTransportError('the reconnect deadline passed');
+      }
+    }
+
     try {
-      // Bounded for USB only. A BLE connect is already bounded a layer up
-      // (`connectBleAddress`) and a scanned one is deliberately not - it can
-      // be sitting in a PIN prompt, which is a person answering, and
-      // `abortConnectInFlight` can cancel it. Neither is true of a cable:
-      // nothing bounded it and nothing could cancel it, so an answer that
-      // never came held this session and everything queued behind it for the
-      // life of the process.
+      // Bounded here for USB only. A BLE connect is bounded elsewhere or
+      // deliberately not: `connectBleAddress` bounds a dial to a remembered
+      // device, an automatic reconnect has its deadline, and a connect to a
+      // scanned device has neither - it can be sitting in a PIN prompt, which
+      // is a person answering, and `abortConnectInFlight` can cancel it.
+      // A USB open has nothing above it that bounds it - the deadline is
+      // checked only once it returns - and nothing can cancel it, so an
+      // answer that never came held this session and everything queued
+      // behind it for the life of the process.
       final opening = _client.openTransport(device);
       transport = device.isUsb
           ? await openWithin(
@@ -145,7 +199,9 @@ class FlipperSession {
               () => '${device.name} (${device.link.name}:${device.id})',
             )
           : await opening;
+      stopAtDeadline();
       await transport.open();
+      stopAtDeadline();
     } catch (error) {
       _linkPhase = LinkPhase.disconnected;
       _clearConnecting();
@@ -323,7 +379,7 @@ class FlipperSession {
     if (settleGen != _sessionGen) return;
 
     try {
-      await establishLocked();
+      await establishLocked(within: _client.reconnectTimeout);
     } catch (error) {
       Log.error('[FlipperClient] reconnect failed: $error');
       await teardownLocked(reason);

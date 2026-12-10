@@ -10,9 +10,16 @@ class FlipperCliBusyError extends StateError {
   FlipperCliBusyError() : super('RPC switch blocked: CLI session is active');
 }
 
-/// Thrown by storageWriteChunked when the caller cancels the upload. The
-/// firmware's write stream has been closed cleanly with an empty final frame
-/// and the partial file deleted (best effort).
+/// Thrown by storageWriteChunked when the caller cancels the upload.
+///
+/// A cancel before the first frame sends nothing, and the file the upload
+/// would have replaced is left whole. A cancel while the upload is moving
+/// closes the firmware's write stream cleanly with an empty final frame and
+/// deletes the partial file (best effort). A cancel while the upload waits for
+/// a link that dropped, or one already made when an attempt failed, sends and
+/// deletes nothing more: whether any of the file reached the Flipper cannot be
+/// known, and when frames had been handed to the link a warning in the log
+/// says a partial file may be left.
 class FlipperWriteCancelledException extends FlipperCancelledException {
   FlipperWriteCancelledException(super.path);
 
@@ -40,7 +47,8 @@ abstract class FlipperCancelledException implements Exception {
 /// sent is answered to its end, so it stays registered and its frames keep
 /// arriving. The caller is freed at the frame where it asked, which is the
 /// point; [drained] is for a caller that wants to know when the link is quiet
-/// again.
+/// again. A cancel seen while the read waits for a link that dropped has no
+/// window in flight, and its [drained] is already complete.
 class FlipperReadCancelledException extends FlipperCancelledException {
   FlipperReadCancelledException(super.path, {Future<void>? drained})
     : drained = drained ?? Future<void>.value();
