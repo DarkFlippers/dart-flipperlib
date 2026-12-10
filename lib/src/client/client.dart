@@ -298,11 +298,13 @@ class FlipperClient {
   ///
   /// One platform dial and the setup after it: universal_ble bounds a dial at
   /// 60 s, and the rest is for the scan stop and [radioSettle] before it and
-  /// the GATT setup on the new link. It is counted from the fault, with
-  /// [reconnectSettle] added to it - and time the reconnect spends queued
-  /// behind other work on the lifecycle chain counts against it. A reconnect
-  /// still queued when it passes is not tried: the session ends where it
-  /// stands. One under way fails - for BLE the pending connect is aborted, as
+  /// the GATT setup on the new link. It runs from the fault, and the deadline
+  /// is [reconnectSettle] longer than this: the settle does not eat into it,
+  /// but time the reconnect spends queued behind other work on the lifecycle
+  /// chain does. A reconnect still queued when it passes is not tried: the
+  /// session is torn down where it stands, with a terminal disconnect, and
+  /// leaves [sessions] once the chain gets to its recovery. One under way
+  /// fails - for BLE the pending connect is aborted, as
   /// a user's cancel would abort it, and a step the abort does not reach (a
   /// dial that began after the deadline, a discovery, a step after the
   /// PIN-entry loop) fails once it returns; a USB open cannot be cancelled, so
@@ -990,8 +992,8 @@ class FlipperClient {
   /// in a PIN prompt, and an address that is out of range would otherwise hold
   /// the client in its connecting state for the platform's own 60 s.
   ///
-  /// The bound is counted from this call, time queued behind other work on
-  /// the lifecycle chain included. Still queued when it passes, the call
+  /// The bound is counted from once the adapter is on, time queued behind
+  /// other work on the lifecycle chain included. Still queued when it passes, the call
   /// throws then, and the attempt is not made. Under way, the attempt is
   /// aborted - as [reconnectTimeout] aborts a reconnect - and the call answers
   /// with its outcome once it has unwound, so it never reports a failure for
@@ -2006,8 +2008,9 @@ class FlipperClient {
     // left in a file manager batch. qUnleashed#615.
     //
     // Right after a fault the session still reads connected until its
-    // recovery runs, and an automatic reconnect reads connecting, so both
-    // still reach the wait below.
+    // recovery runs - or until its deadline tears it down, still queued - and
+    // an automatic reconnect reads connecting, so both still reach the wait
+    // below.
     if (over()) return false;
     final restored = Completer<bool>();
     final timer = Timer(timeout, () {

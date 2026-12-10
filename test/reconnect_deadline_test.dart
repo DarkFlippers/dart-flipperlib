@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flipperlib/flipperlib.dart';
+import 'package:flipperlib/src/session/protocol.dart';
 import 'package:flipperlib/src/transport/ble/gatt.dart';
 import 'package:flipperlib/src/transport/ble/link.dart';
 import 'package:flipperlib/src/transport/ble/ops.dart';
@@ -12,7 +13,8 @@ import 'package:universal_ble/universal_ble.dart' as uble;
 
 import 'ble_fixtures.dart';
 
-/// The deadline on an automatic reconnect. dart-flipperlib#41.
+/// The deadline on an automatic reconnect, dart-flipperlib#41, and the bound
+/// on a connect by address, which is the same mechanism.
 ///
 /// The transport's PIN-entry loop exists for a person typing a PIN: when the
 /// link drops during the encrypted setup it dials again, and goes on dialling
@@ -210,6 +212,11 @@ void main() {
           warnings,
           contains(contains('its recovery is still queued behind other work')),
         );
+        expect(
+          client.sessions,
+          hasLength(1),
+          reason: 'it leaves the registry in chain order, by its recovery',
+        );
 
         ahead.complete();
         await _until(
@@ -221,8 +228,8 @@ void main() {
     });
 
     // The settle and the queue both count: the reconnect gets what is left.
-    // The same open takes less than the whole deadline, and succeeds when the
-    // chain is free (`leaves its deadline behind when it succeeds`).
+    // An open that takes longer - 1.2 s against the same 1.5 s - succeeds
+    // when the chain is free (`leaves its deadline behind when it succeeds`).
     test('gets only what is left of its deadline', () {
       return _onFakeTime(() async {
         final client = _PlainClient([
@@ -253,8 +260,9 @@ void main() {
     });
 
     // The chain came free with less of the deadline left than the settle
-    // takes. Past the settle there is nothing to abort yet, and a dial begun
-    // then would run its own course - up to the platform's 60 s.
+    // takes. At the deadline, mid-settle, there is nothing to abort yet, and
+    // a dial begun after the settle would run its own course - up to the
+    // platform's 60 s.
     test('dials nothing when its deadline passed during the settle', () {
       return _onFakeTime(() async {
         final client = _PlainClient([const _Open(), const _Open()])
@@ -281,13 +289,62 @@ void main() {
         );
       });
     });
+
+    // A fault can be reported twice: the firmware's ERROR_DECODE schedules a
+    // recovery with the link still up, and the link closing after it
+    // schedules another for the same session. The first reconnects; the
+    // second, queued behind other work, is stale by the time its deadline
+    // passes and by the time the chain gets to it, and must leave the
+    // session the first one restored alone both times.
+    test('a second recovery for the same fault leaves the session the first '
+        'one restored', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([const _Open(), const _Open()])
+          ..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
+        final hold = Completer<void>();
+        unawaited(client.serialized(() => hold.future));
+
+        client.links[0].addBytes(
+          RpcProtocol.encode(Main(commandStatus: CommandStatus.ERROR_DECODE)),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final ahead = Completer<void>();
+        unawaited(client.serialized(() => ahead.future));
+        client.links[0].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+
+        hold.complete();
+        await _until(
+          () => client.isConnected && client.links.length == 2,
+          'the first recovery did not reconnect',
+        );
+        await Future<void>.delayed(const Duration(seconds: 3));
+        expect(client.isConnected, isTrue, reason: 'past both deadlines');
+        expect(warnings, isNot(contains(contains('still queued'))));
+
+        ahead.complete();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(client.isConnected, isTrue);
+        expect(
+          client.sessions,
+          hasLength(1),
+          reason: 'the stale recovery did not let the session go',
+        );
+        expect(client.links, hasLength(2), reason: 'one reconnect, not two');
+      });
+    });
   });
 
   group('a reconnect that did not run out of time', () {
     // The deadline belongs to one attempt. Left running after it, it fired
     // during the next reconnect of the same session - a second drop soon
     // after the first is what a Flipper at the edge of range does - logged a
-    // deadline that had not passed, and aborted that reconnect.
+    // deadline that had not passed, and aborted that reconnect. Two things
+    // keep it from acting now: the recovery cancels it, and the attempt it
+    // bounded marks itself settled. The case pins the pair; either one alone
+    // passes it.
     test('leaves its deadline behind when it succeeds', () {
       return _onFakeTime(() async {
         final client = _PlainClient([
@@ -364,7 +421,9 @@ void main() {
 
         final connecting = client.connect(_device);
         await _until(() => ops.dials > 0, 'the loop never started dialling');
-        await Future<void>.delayed(const Duration(seconds: 10));
+        // Past a connect by address's bound and the default reconnect
+        // deadline too, so neither can have been given to it.
+        await Future<void>.delayed(const Duration(minutes: 2));
 
         expect(client.isConnecting, isTrue, reason: 'still waiting for a PIN');
         expect(warnings, isNot(contains(contains('giving up'))));
@@ -382,9 +441,8 @@ void main() {
     setUp(() => uble.UniversalBle.setInstance(_PoweredOnPlugin()));
 
     // It is bounded so that a remembered Flipper out of range does not hold
-    // the client for the platform's 60 s dial. The bound was a `.timeout()`
-    // on the caller's wait: the attempt went on holding the chain, and the
-    // disconnect sent after it queued behind it.
+    // the client for the platform's 60 s dial. Under way at the bound, the
+    // attempt is aborted, and the caller hears once it has unwound.
     test('under way at its timeout is aborted, and answers once unwound', () {
       return _onFakeTime(() async {
         final ops = _Ops(pairingRead: _PairingRead.drops);
@@ -413,6 +471,10 @@ void main() {
       });
     });
 
+    // The bound was a `.timeout()` on the caller's wait. An attempt still
+    // queued when it fired was out of the abort's reach: it was made in full
+    // once the chain got to it, after the caller had been told it timed out,
+    // and the disconnect sent after it tore it down again.
     test('still queued at its timeout throws then, and is never made', () {
       return _onFakeTime(() async {
         final client = _PlainClient([const _Open()]);
@@ -423,7 +485,7 @@ void main() {
 
         await expectLater(
           client.connectBleAddress('dev', timeout: const Duration(seconds: 1)),
-          throwsA(isA<FlipperTransportError>()),
+          throwsA(_timedOut),
         );
         ahead.complete();
         await Future<void>.delayed(const Duration(seconds: 1));
@@ -434,6 +496,51 @@ void main() {
           isEmpty,
           reason: 'no session was made for it, even for a moment',
         );
+      });
+    });
+
+    // The bound is counted from the call, so what the queue took is gone
+    // from the attempt: here an open that a free chain would finish in time.
+    test('spent partly queued gets only what is left of its timeout', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([
+          const _Open(takes: Duration(milliseconds: 600)),
+        ]);
+        unawaited(
+          client.serialized(
+            () => Future<void>.delayed(const Duration(milliseconds: 600)),
+          ),
+        );
+
+        await expectLater(
+          client.connectBleAddress('dev', timeout: const Duration(seconds: 1)),
+          throwsA(_timedOut),
+        );
+        expect(client.links, hasLength(1), reason: 'it was tried');
+        expect(client.sessions, isEmpty);
+      });
+    });
+
+    // A timeout is the caller's to hear, and nothing else: the old bound
+    // answered one with a disconnect, which reached a Flipper that was up.
+    test('still queued at its timeout leaves a Flipper already connected '
+        'alone', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([const _Open()]);
+        await client.connectBleAddress('dev');
+        final ahead = Completer<void>();
+        unawaited(client.serialized(() => ahead.future));
+
+        await expectLater(
+          client.connectBleAddress('dev', timeout: const Duration(seconds: 1)),
+          throwsA(_timedOut),
+        );
+        ahead.complete();
+        await Future<void>.delayed(const Duration(seconds: 1));
+
+        expect(client.isConnected, isTrue);
+        expect(client.sessions, hasLength(1));
+        expect(client.links, hasLength(1), reason: 'and was not dialled again');
       });
     });
   });
@@ -499,9 +606,10 @@ void main() {
 /// done.
 ///
 /// Between steps it yields one turn of the real event loop. Not everything
-/// the library awaits was made on the fake clock: a stream subscription that
-/// has already ended answers its cancel with a future the root zone made, and
-/// what follows that await is scheduled there. A case driven by `fakeAsync`
+/// the library awaits was made on the fake clock: a subscription whose cancel
+/// has nothing to wait for - any broadcast one, live or ended - answers it
+/// with a future the root zone made, and what follows that await is
+/// scheduled there. A case driven by `fakeAsync`
 /// alone never lets the root zone run, and stops at the first such await.
 ///
 /// Everything [body] does - teardown included - happens inside: a timer made
@@ -533,6 +641,14 @@ Future<void> _onFakeTime(Future<void> Function() body) async {
   }
   if (failure != null) Error.throwWithStackTrace(failure!, trace!);
 }
+
+/// What a connect by address throws at its bound: the sentence, because the
+/// host classifies it by its text.
+final _timedOut = isA<FlipperTransportError>().having(
+  (e) => e.toString(),
+  'message',
+  contains('BLE connect to dev timed out after 1s'),
+);
 
 final _device = FlipperDevice(
   id: 'dev',

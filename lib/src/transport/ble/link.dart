@@ -120,7 +120,7 @@ abstract class UniversalBleTransportBase extends Transport {
   // not a connect is still in flight - asking only while one is, is the
   // caller's part ([FlipperSession.abortConnectInFlight]). Lets a disconnect
   // during the connect window unwind the attempt at once, and ends an
-  // automatic reconnect that ran out of time.
+  // automatic reconnect or a connect by address that ran out of time.
   //
   // Only the owner's own device: the owner is whichever transport took the
   // platform link last, and with two sessions that can be the other Flipper's
@@ -319,8 +319,9 @@ abstract class UniversalBleTransportBase extends Transport {
     // timeout fired mid-bonding and the cleanup disconnect aborted it — on some
     // platforms also dismissing the PIN dialog. A stuck/unreachable attempt is
     // unwound by a disconnect during the connect window (dialog Cancel ->
-    // abortPendingConnect), by an automatic reconnect's deadline (the same
-    // abort), or by a newer attempt superseding this one. A genuine platform
+    // abortPendingConnect), by an automatic reconnect's deadline or a
+    // connect by address's bound (the same abort), or by a newer attempt
+    // superseding this one. A genuine platform
     // connect failure still throws out of the await below.
     final connectFuture = _ops.connect(deviceId);
     // If the abort wins the race, the connect future is left to settle on its
@@ -598,8 +599,8 @@ abstract class UniversalBleTransportBase extends Transport {
     // the OS stores the bond, so reconnecting and retrying eventually succeeds
     // over an encrypted link. Loop until setup completes or abortPendingConnect
     // fires _pairingAbort: a disconnect during the connect window - the user's
-    // Cancel among them - or the deadline the session puts on an automatic
-    // reconnect (FlipperClient.reconnectTimeout).
+    // Cancel among them - or the limit the session puts on an automatic
+    // reconnect (FlipperClient.reconnectTimeout) or a connect by address.
     final pairingAbort = _pairingAbort = Completer<void>();
     try {
       var attempt = 0;

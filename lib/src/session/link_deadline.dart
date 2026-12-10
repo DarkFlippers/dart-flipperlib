@@ -1,8 +1,9 @@
 import 'dart:async';
 
-/// A limit on bringing a link up, counted from when the link was asked for
-/// and not from when the client's lifecycle chain got to it: time queued
-/// behind other work counts against it.
+/// A limit on bringing a link up, counted from when this is made - at the
+/// fault, for an automatic reconnect - and not from when the client's
+/// lifecycle chain got to the attempt: time queued behind other work counts
+/// against it.
 ///
 /// The chain runs one operation at a time, and one of them - a connect to a
 /// scanned Flipper, waiting on a person typing its PIN - has no limit of its

@@ -177,8 +177,10 @@ class FlipperSession {
     );
     Transport? transport;
     // An abort that came too late to fail the step it landed in. Before the
-    // dial: the deadline passed while the scan stopped and the radio settled,
-    // with nothing to abort yet. Before `open`: it passed before the dial
+    // dial: the deadline passed before this attempt got going - during a
+    // reconnect's settle, while a connect by address called off a wait, or
+    // while the scan stopped and the radio settled - with nothing to abort
+    // yet. Before `open`: it passed before the dial
     // took the platform link, or during discovery after it, where the abort
     // only sends a disconnect - and `open` would start a PIN-entry loop the
     // abort is already past. After `open`: past its PIN-entry loop the abort
@@ -318,10 +320,15 @@ class FlipperSession {
     // session reading connected over a dead link for as long as it took.
     //
     // Still queued when the deadline passes, the session is torn down where it
-    // stands, off the chain. Its link is already closed - the fault closed it
-    // - so the teardown reaches no radio the operation ahead is using, and it
-    // touches only this session. Leaving the registry is the facade's, and is
-    // done in chain order, by this recovery once the chain gets to it.
+    // stands, off the chain, and only this session is touched. After a fault
+    // the transport reported, its link is already closed and the teardown
+    // reaches no radio. ERROR_DECODE, an RX desync and an error on the byte
+    // stream schedule this with the transport still open, and there the close
+    // is real - but it stays this Flipper's own: on BLE a transport that lost
+    // the platform link to a dial ahead of it sends no disconnect, and one
+    // that still holds the link means the operation ahead is not a BLE dial;
+    // a USB close is this port's alone. Leaving the registry is the facade's,
+    // and is done in chain order, by this recovery once the chain gets to it.
     final deadline = LinkDeadline(
       FlipperClient.reconnectSettle + _client.reconnectTimeout,
       'Reconnect to ${device.name} did not finish within '
@@ -333,7 +340,7 @@ class FlipperSession {
       deadline.passed.then((_) {
         if (started || gen != _sessionGen) return;
         Log.warn(
-          '[FlipperClient] ${device.name} dropped '
+          '[FlipperClient] ${device.name} faulted '
           '${deadline.limit.inSeconds}s ago and its recovery is still queued '
           'behind other work; ending the session',
         );
