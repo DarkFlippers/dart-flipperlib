@@ -578,11 +578,10 @@ extension FlipperStorageApi on FlipperClient {
   /// long a reconnect takes: the 30 s this replaced gave up on reconnects that
   /// were still allowed to succeed, when one dial alone can take 60 s. Both
   /// are [FlipperClient.reconnectSettle] + [reconnectTimeout]. The deadline
-  /// runs from the fault. A request whose frames were still going out starts
-  /// its wait at about the same moment, when a frame fails. One waiting for
-  /// its answer starts when the recovery fails it: once the lifecycle chain
-  /// has got to it, or at the deadline if the recovery was still queued. So
-  /// the wait does not give up before the reconnect's deadline, and a
+  /// runs from the fault, and no wait starts before it. A frame that fails
+  /// starts one as the transport reports the drop. Anything else starts when
+  /// the recovery fails it: once the lifecycle chain has got to it, or at the
+  /// deadline if the recovery was still queued. So the wait does not give up before the reconnect's deadline, and a
   /// reconnect past its deadline can no longer commit; one that ends sooner
   /// ends the wait with its own outcome.
   ///

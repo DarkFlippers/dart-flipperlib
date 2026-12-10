@@ -304,10 +304,10 @@ class FlipperClient {
   /// chain does. A reconnect still queued when it passes is not tried: the
   /// session is torn down where it stands, with a terminal disconnect, and
   /// leaves [sessions] once the chain gets to its recovery. One under way
-  /// fails - for BLE the pending connect is aborted, as
-  /// a user's cancel would abort it, and a step the abort does not reach (a
-  /// dial that began after the deadline, a discovery, a step after the
-  /// PIN-entry loop) fails once it returns; a USB open cannot be cancelled, so
+  /// fails - for BLE the pending connect is aborted, as a user's cancel would
+  /// abort it, and a step the abort does not reach (a dial that began after
+  /// the deadline, a discovery, a step after the PIN-entry loop) fails once
+  /// it returns; a USB open cannot be cancelled, so
   /// the attempt fails once the open returns, or gives up at [usbOpenTimeout].
   /// Either way the session ends with a terminal disconnect, as for any
   /// reconnect that fails.
@@ -992,10 +992,10 @@ class FlipperClient {
   /// in a PIN prompt, and an address that is out of range would otherwise hold
   /// the client in its connecting state for the platform's own 60 s.
   ///
-  /// The bound is counted from once the adapter is on, time queued behind
-  /// other work on the lifecycle chain included. Still queued when it passes, the call
-  /// throws then, and the attempt is not made. Under way, the attempt is
-  /// aborted - as [reconnectTimeout] aborts a reconnect - and the call answers
+  /// The bound is counted from the end of the wait for the adapter above, not
+  /// from this call, and time queued behind other work on the lifecycle chain
+  /// counts against it. Still queued when it passes, the call throws then,
+  /// and the attempt is not made. Under way, the attempt is aborted - as [reconnectTimeout] aborts a reconnect - and the call answers
   /// with its outcome once it has unwound, so it never reports a failure for
   /// a link that came up. A timeout throws a [FlipperTransportError] saying
   /// `timed out after`.

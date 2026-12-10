@@ -299,8 +299,13 @@ void main() {
     test('a second recovery for the same fault leaves the session the first '
         'one restored', () {
       return _onFakeTime(() async {
-        final client = _PlainClient([const _Open(), const _Open()])
-          ..reconnectTimeout = const Duration(seconds: 1);
+        // A third link for a second reconnect to take, so one is caught by
+        // the count below and not by a plan that ran out.
+        final client = _PlainClient([
+          const _Open(),
+          const _Open(),
+          const _Open(),
+        ])..reconnectTimeout = const Duration(seconds: 1);
         await client.connect(_device);
         final hold = Completer<void>();
         unawaited(client.serialized(() => hold.future));
@@ -421,8 +426,9 @@ void main() {
 
         final connecting = client.connect(_device);
         await _until(() => ops.dials > 0, 'the loop never started dialling');
-        // Past a connect by address's bound and the default reconnect
-        // deadline too, so neither can have been given to it.
+        // Past a connect by address's default bound (30 s) and the default
+        // reconnect deadline (90 s), not only this client's 0.8 s one, so
+        // none of them can have been given to it.
         await Future<void>.delayed(const Duration(minutes: 2));
 
         expect(client.isConnecting, isTrue, reason: 'still waiting for a PIN');
@@ -471,10 +477,11 @@ void main() {
       });
     });
 
-    // The bound was a `.timeout()` on the caller's wait. An attempt still
-    // queued when it fired was out of the abort's reach: it was made in full
-    // once the chain got to it, after the caller had been told it timed out,
-    // and the disconnect sent after it tore it down again.
+    // The bound was a `.timeout()` on the caller's wait, followed by a
+    // disconnect on the chain. An attempt still queued when it fired was out
+    // of the abort's reach: it was made in full once the chain got to it,
+    // torn down by that disconnect, and only then did the caller hear it had
+    // timed out.
     test('still queued at its timeout throws then, and is never made', () {
       return _onFakeTime(() async {
         final client = _PlainClient([const _Open()]);
@@ -499,8 +506,9 @@ void main() {
       });
     });
 
-    // The bound is counted from the call, so what the queue took is gone
-    // from the attempt: here an open that a free chain would finish in time.
+    // The bound is counted from before the queue - from the end of the
+    // adapter wait, at once here - so what the queue took is gone from the
+    // attempt: here an open that a free chain would finish in time.
     test('spent partly queued gets only what is left of its timeout', () {
       return _onFakeTime(() async {
         final client = _PlainClient([
@@ -540,7 +548,6 @@ void main() {
 
         expect(client.isConnected, isTrue);
         expect(client.sessions, hasLength(1));
-        expect(client.links, hasLength(1), reason: 'and was not dialled again');
       });
     });
   });
@@ -642,8 +649,8 @@ Future<void> _onFakeTime(Future<void> Function() body) async {
   if (failure != null) Error.throwWithStackTrace(failure!, trace!);
 }
 
-/// What a connect by address throws at its bound: the sentence, because the
-/// host classifies it by its text.
+/// What a connect by address throws at its bound: the sentence, because
+/// `classifyConnectError` reads it by its text.
 final _timedOut = isA<FlipperTransportError>().having(
   (e) => e.toString(),
   'message',

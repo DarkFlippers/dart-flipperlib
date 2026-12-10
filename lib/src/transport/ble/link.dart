@@ -321,8 +321,8 @@ abstract class UniversalBleTransportBase extends Transport {
     // unwound by a disconnect during the connect window (dialog Cancel ->
     // abortPendingConnect), by an automatic reconnect's deadline or a
     // connect by address's bound (the same abort), or by a newer attempt
-    // superseding this one. A genuine platform
-    // connect failure still throws out of the await below.
+    // superseding this one. A genuine platform connect failure still throws
+    // out of the await below.
     final connectFuture = _ops.connect(deviceId);
     // If the abort wins the race, the connect future is left to settle on its
     // own (_abortConnect already cancelled it on the platform side); swallow its
