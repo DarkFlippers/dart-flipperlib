@@ -332,7 +332,7 @@ class FlipperSession {
     // close is this port's alone. Leaving the registry is the facade's, and is
     // done in chain order, by this recovery once the chain gets to it.
     final deadline = LinkDeadline(
-      FlipperClient.reconnectSettle + _client.reconnectTimeout,
+      _client.reconnectWindow,
       'Reconnect to ${device.name} did not finish within '
       '${_client.reconnectTimeout.inSeconds}s',
     );
@@ -353,7 +353,15 @@ class FlipperSession {
       _client.serialized(() async {
         started = true;
         try {
-          await _recoverLocked(gen, reason, deadline, endedQueued);
+          // The deadline tore the session down while this was queued; what
+          // is left of ending it is the registry's part.
+          final ended = endedQueued;
+          if (ended != null) {
+            await ended;
+            _client.onSessionEnded(this);
+            return;
+          }
+          await _recoverLocked(gen, reason, deadline);
         } finally {
           deadline.cancel();
         }
@@ -371,21 +379,12 @@ class FlipperSession {
     }
   }
 
-  // [endedQueued] is the teardown the deadline did while this was queued;
-  // what is left of ending the session is the registry's part.
   Future<void> _recoverLocked(
     int gen,
     Object reason,
     LinkDeadline deadline,
-    Future<void>? endedQueued,
   ) async {
-    if (gen != _sessionGen) {
-      if (endedQueued != null) {
-        await endedQueued;
-        _client.onSessionEnded(this);
-      }
-      return;
-    }
+    if (gen != _sessionGen) return;
     // Short-circuits as it did when it was one condition:
     // `_mayAutoReconnect` counts the streak, so it is asked only when
     // reconnecting is on at all.

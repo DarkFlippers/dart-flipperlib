@@ -19,20 +19,8 @@ import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/universal_ble.dart' as uble;
 
+import 'ble_fixtures.dart';
 import 'plain_link.dart';
-
-/// The plugin, with the one read this path makes answered and everything else
-/// a failure rather than a default - a call that should not happen here should
-/// say so by name.
-class _PoweredOnPlugin extends uble.UniversalBlePlatform {
-  @override
-  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async =>
-      uble.AvailabilityState.poweredOn;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw UnsupportedError('not on this path: ${invocation.memberName}');
-}
 
 /// The real client with the link stood in for, at `openTransport`: what is
 /// handed there is the device the link is opened for.
@@ -47,7 +35,11 @@ class _Client extends FlipperClient {
 }
 
 void main() {
-  setUp(() => uble.UniversalBle.setInstance(_PoweredOnPlugin()));
+  setUp(
+    () => uble.UniversalBle.setInstance(
+      AdapterPlugin(uble.AvailabilityState.poweredOn),
+    ),
+  );
 
   // The spelling a 2.x build of the host wrote into its store, and the one
   // the plugin reports for the same Flipper today.

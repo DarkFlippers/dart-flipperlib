@@ -577,7 +577,7 @@ extension FlipperStorageApi on FlipperClient {
   /// The limit is the reconnect's own deadline, rather than a guess at how
   /// long a reconnect takes: the 30 s this replaced gave up on reconnects that
   /// were still allowed to succeed, when one dial alone can take 60 s. Both
-  /// are [FlipperClient.reconnectSettle] + [reconnectTimeout]. The deadline
+  /// are [reconnectWindow]. The deadline
   /// runs from the fault, and no wait starts before it. A frame that fails
   /// starts one as the transport reports the drop. Anything else starts when
   /// the recovery fails it: once the lifecycle chain has got to it, or at the
@@ -591,9 +591,7 @@ extension FlipperStorageApi on FlipperClient {
   /// the wait was over.
   Future<bool> _restoredForRestart(bool Function()? isCancelled) async {
     if (isCancelled?.call() ?? false) return false;
-    final restored = waitForRpcSession(
-      FlipperClient.reconnectSettle + reconnectTimeout,
-    );
+    final restored = waitForRpcSession(reconnectWindow);
     if (isCancelled == null) return restored;
     final cancelled = Completer<bool>();
     final poll = Timer.periodic(_cancelPoll, (_) {

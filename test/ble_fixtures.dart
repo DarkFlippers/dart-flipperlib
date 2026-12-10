@@ -1,5 +1,5 @@
 // The shape of a Flipper's BLE service, shared by the tests that drop one
-// characteristic from it.
+// characteristic from it, and [AdapterPlugin], which three files carried.
 //
 // Pulled out when the third file carried it, which is the threshold the parent
 // repo's `archive_fakes.dart` records for itself. The line count is not the
@@ -57,4 +57,20 @@ BleDiscoveredDevice testFlipperDevice() =>
 /// `openTransport` is per platform.
 class TestBleTransport extends UniversalBleTransportBase {
   TestBleTransport(super.device, super.ops);
+}
+
+/// The plugin with the adapter in [state], and every other call a failure by
+/// name: a call that should not happen on the path under test says so,
+/// rather than answering a default.
+class AdapterPlugin extends uble.UniversalBlePlatform {
+  AdapterPlugin(this.state);
+
+  final uble.AvailabilityState state;
+
+  @override
+  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async => state;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('not on this path: ${invocation.memberName}');
 }

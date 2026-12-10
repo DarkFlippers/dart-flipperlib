@@ -318,6 +318,8 @@ class FlipperClient {
   /// transport into its PIN-entry loop, which dials until the link is back -
   /// for as long as the app runs, with the session reading `connecting` and
   /// the client's lifecycle chain held the whole time. dart-flipperlib#41.
+  ///
+  /// [reconnectWindow] is the deadline's whole length.
   Duration reconnectTimeout = const Duration(seconds: 90);
 
   static const int maxSessions = 2;
@@ -1041,17 +1043,19 @@ class FlipperClient {
     var started = false;
     final attempt = serialized(() async {
       started = true;
+      // First, before [_openLocked] acts on the attempt: a bound that passed
+      // while this was queued means no attempt - the caller has heard - and
+      // the wait it calls off would be the host's own, for a connect that is
+      // then never made.
+      if (deadline.hasPassed) throw FlipperTransportError(deadline.failure);
       return (await _openLocked(device, deadline: deadline)).device;
     });
     try {
       final connected = await Future.any([
         attempt,
         deadline.passed.then(
-          (_) => started
-              ? attempt
-              : Future<FlipperDevice>.error(
-                  FlipperTransportError(deadline.failure),
-                ),
+          (_) =>
+              started ? attempt : throw FlipperTransportError(deadline.failure),
         ),
       ]);
       _rememberDevice(connected);
@@ -1407,12 +1411,6 @@ class FlipperClient {
     bool activate = true,
     LinkDeadline? deadline,
   }) async {
-    // First, before anything below acts on the attempt: a deadline that passed
-    // while this was queued means no attempt, and the wait called off below
-    // would be the host's own, for a connect that is then never made.
-    if (deadline != null && deadline.hasPassed) {
-      throw FlipperTransportError(deadline.failure);
-    }
     final key = _deviceKey(device);
     final existing = _sessions[key];
     if (existing != null) {
@@ -2243,3 +2241,15 @@ class FlipperCliChannel {
 // Coarse per-session connection lifecycle. `connecting` covers the whole
 // connect window (transport not yet committed); `connected` mirrors
 // `transport != null`. See FlipperSession._linkPhase.
+
+/// The reconnect's deadline as a length: how long after a fault the automatic
+/// reconnect may take, [FlipperClient.reconnectSettle] +
+/// [FlipperClient.reconnectTimeout]. A wait for the session that is this long
+/// does not give up on a reconnect still allowed to succeed.
+///
+/// An extension, so that a stand-in that implements [FlipperClient] and
+/// answers [FlipperClient.reconnectTimeout] answers this too.
+extension FlipperReconnectWindow on FlipperClient {
+  Duration get reconnectWindow =>
+      FlipperClient.reconnectSettle + reconnectTimeout;
+}
