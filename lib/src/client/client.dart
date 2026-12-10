@@ -305,12 +305,11 @@ class FlipperClient {
   /// session is torn down where it stands, with a terminal disconnect, and
   /// leaves [sessions] once the chain gets to its recovery. One under way
   /// fails - for BLE the pending connect is aborted, as a user's cancel would
-  /// abort it, and a step the abort does not reach (a dial that began after
-  /// the deadline, a discovery, a step after the PIN-entry loop) fails once
-  /// it returns; a USB open cannot be cancelled, so
-  /// the attempt fails once the open returns, or gives up at [usbOpenTimeout].
-  /// Either way the session ends with a terminal disconnect, as for any
-  /// reconnect that fails.
+  /// abort it, and a step the abort does not reach (a dial that began after the
+  /// deadline, a discovery, a step after the PIN-entry loop) fails once it
+  /// returns; a USB open cannot be cancelled, so the attempt fails once the
+  /// open returns, or gives up at [usbOpenTimeout]. Either way the session ends
+  /// with a terminal disconnect, as for any reconnect that fails.
   ///
   /// Only the automatic reconnect gets this deadline. A connect somebody
   /// started can be sitting in a PIN prompt, and that person can cancel it;
@@ -995,9 +994,10 @@ class FlipperClient {
   /// The bound is counted from the end of the wait for the adapter above, not
   /// from this call, and time queued behind other work on the lifecycle chain
   /// counts against it. Still queued when it passes, the call throws then,
-  /// and the attempt is not made. Under way, the attempt is aborted - as [reconnectTimeout] aborts a reconnect - and the call answers
-  /// with its outcome once it has unwound, so it never reports a failure for
-  /// a link that came up. A timeout throws a [FlipperTransportError] saying
+  /// and the attempt is not made. Under way, the attempt is aborted - as
+  /// [reconnectTimeout] aborts a reconnect - and the call answers with its
+  /// outcome once it has unwound, so it never reports a failure for a link
+  /// that came up. A timeout throws a [FlipperTransportError] saying
   /// `timed out after`.
   Future<FlipperDevice> connectBleAddress(
     String address, {

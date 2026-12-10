@@ -295,17 +295,15 @@ void main() {
     // schedules another for the same session. The first reconnects; the
     // second, queued behind other work, is stale by the time its deadline
     // passes and by the time the chain gets to it, and must leave the
-    // session the first one restored alone both times.
+    // session the first one restored alone both times. Either slip ends that
+    // session: a teardown at the deadline, or a reconnect that closes the
+    // restored link and is then stopped by its own passed deadline before it
+    // dials - so the session is what the case reads, not a count of links.
     test('a second recovery for the same fault leaves the session the first '
         'one restored', () {
       return _onFakeTime(() async {
-        // A third link for a second reconnect to take, so one is caught by
-        // the count below and not by a plan that ran out.
-        final client = _PlainClient([
-          const _Open(),
-          const _Open(),
-          const _Open(),
-        ])..reconnectTimeout = const Duration(seconds: 1);
+        final client = _PlainClient([const _Open(), const _Open()])
+          ..reconnectTimeout = const Duration(seconds: 1);
         await client.connect(_device);
         final hold = Completer<void>();
         unawaited(client.serialized(() => hold.future));
@@ -337,7 +335,6 @@ void main() {
           hasLength(1),
           reason: 'the stale recovery did not let the session go',
         );
-        expect(client.links, hasLength(2), reason: 'one reconnect, not two');
       });
     });
   });
@@ -427,7 +424,7 @@ void main() {
         final connecting = client.connect(_device);
         await _until(() => ops.dials > 0, 'the loop never started dialling');
         // Past a connect by address's default bound (30 s) and the default
-        // reconnect deadline (90 s), not only this client's 0.8 s one, so
+        // reconnect deadline (90.6 s), not only this client's 1.4 s one, so
         // none of them can have been given to it.
         await Future<void>.delayed(const Duration(minutes: 2));
 

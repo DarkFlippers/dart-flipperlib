@@ -180,13 +180,13 @@ class FlipperSession {
     // dial: the deadline passed before this attempt got going - during a
     // reconnect's close of the old link or its settle, while a connect by
     // address called off a wait, or while the scan stopped and the radio
-    // settled - with nothing to abort yet. Before `open`: it passed before
-    // the dial took the platform link, or during discovery after it, where the abort
-    // only sends a disconnect - and `open` would start a PIN-entry loop the
-    // abort is already past. After `open`: past its PIN-entry loop the abort
-    // only sends a disconnect too, which the platform may not have reported
-    // yet, and committing the link would report a connect the deadline had
-    // given up on, then lose it to that disconnect.
+    // settled - with nothing to abort yet. Before `open`: it passed before the
+    // dial took the platform link, or during discovery after it, where the
+    // abort only sends a disconnect - and `open` would start a PIN-entry loop
+    // the abort is already past. After `open`: past its PIN-entry loop the
+    // abort only sends a disconnect too, which the platform may not have
+    // reported yet, and committing the link would report a connect the deadline
+    // had given up on, then lose it to that disconnect.
     void stopAtDeadline() {
       if (expired?.call() ?? false) {
         throw FlipperTransportError('the deadline passed');
@@ -324,13 +324,13 @@ class FlipperSession {
     // the transport reported, its link is already closed and the teardown
     // reaches no radio. ERROR_DECODE, an RX desync and an error on the byte
     // stream schedule this with the transport still open, and there the close
-    // is real - but it stays this Flipper's own. On BLE the disconnect is
-    // addressed to this Flipper's id, and goes out only while this transport
-    // is still the connection owner, the last to take a platform link; once
-    // a later dial has taken that over - one ahead on the chain, or the other
-    // Flipper's connect long before the fault - it sends none (#45). A USB
-    // close is this port's alone. Leaving the registry is the facade's, and
-    // is done in chain order, by this recovery once the chain gets to it.
+    // can reach the radio - but only for this Flipper. On BLE the disconnect is
+    // addressed to this Flipper's id, and goes out only while this transport is
+    // still the connection owner, whichever transport dialled last; once
+    // another has dialled since this one's - one ahead on the chain, or the
+    // other Flipper's at any time - it sends none (dart-flipperlib#45). A USB
+    // close is this port's alone. Leaving the registry is the facade's, and is
+    // done in chain order, by this recovery once the chain gets to it.
     final deadline = LinkDeadline(
       FlipperClient.reconnectSettle + _client.reconnectTimeout,
       'Reconnect to ${device.name} did not finish within '
