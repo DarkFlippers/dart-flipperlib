@@ -128,7 +128,6 @@ class FlipperSession {
   // closing its transport when the deadline passes, keeps its own error.
   Future<FlipperDevice> establishLocked({LinkDeadline? deadline}) async {
     if (deadline == null) return _establishLocked();
-    if (deadline.hasPassed) throw FlipperTransportError(deadline.failure);
     var expired = false;
     var settled = false;
     unawaited(

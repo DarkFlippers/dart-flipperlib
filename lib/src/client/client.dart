@@ -1039,7 +1039,6 @@ class FlipperClient {
     var started = false;
     final attempt = serialized(() async {
       started = true;
-      if (deadline.hasPassed) throw FlipperTransportError(deadline.failure);
       return (await _openLocked(device, deadline: deadline)).device;
     });
     try {
@@ -1406,6 +1405,12 @@ class FlipperClient {
     bool activate = true,
     LinkDeadline? deadline,
   }) async {
+    // First, before anything below acts on the attempt: a deadline that passed
+    // while this was queued means no attempt, and the wait called off below
+    // would be the host's own, for a connect that is then never made.
+    if (deadline != null && deadline.hasPassed) {
+      throw FlipperTransportError(deadline.failure);
+    }
     final key = _deviceKey(device);
     final existing = _sessions[key];
     if (existing != null) {

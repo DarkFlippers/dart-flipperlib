@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flipperlib/flipperlib.dart';
 import 'package:flipperlib/src/transport/ble/gatt.dart';
 import 'package:flipperlib/src/transport/ble/link.dart';
@@ -27,6 +28,11 @@ import 'ble_fixtures.dart';
 /// deadline is the session's: a fake on either side would stand in for the
 /// half that has to meet the other. The deadline's own bookkeeping is driven
 /// over plain links, and the abort's own cases over a transport alone.
+///
+/// Every case runs on fake time ([_onFakeTime]). They are about which of two
+/// timers fires first - a deadline and a dial, a deadline and a cleanup - and
+/// on the real clock each cost its full length, with the margin between the
+/// two at the scheduler's mercy.
 void main() {
   late List<String> warnings;
   late List<String> errors;
@@ -43,80 +49,92 @@ void main() {
   tearDown(() => Log.sink = null);
 
   group('an automatic reconnect caught in the PIN-entry loop', () {
-    test('ends at its deadline, and the session with it', () async {
-      final ops = _Ops(pairingRead: _PairingRead.drops);
-      final client = _Client(ops)
-        ..reconnectTimeout = const Duration(seconds: 1);
-      await client.connect(_device);
+    test('ends at its deadline, and the session with it', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(pairingRead: _PairingRead.drops);
+        final client = _Client(ops)
+          ..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
 
-      client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
-      await _until(() => ops.dials > 0, 'the loop never started dialling');
+        client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
+        await _until(() => ops.dials > 0, 'the loop never started dialling');
 
-      await _until(
-        () => client.sessions.isEmpty,
-        'the reconnect is still running past its deadline',
-      );
-      expect(client.isConnecting, isFalse);
-      expect(
-        warnings,
-        contains(contains('did not finish within 1s; giving up')),
-      );
-      // Not "BLE connect aborted", which is what the abort leaves and what a
-      // user's cancel says.
-      expect(
-        errors,
-        contains(
-          '[FlipperClient] reconnect failed: '
-          'Reconnect to Flipper did not finish within 1s',
-        ),
-      );
+        await _until(
+          () => client.sessions.isEmpty,
+          'the reconnect is still running past its deadline',
+        );
+        expect(client.isConnecting, isFalse);
+        expect(
+          warnings,
+          contains(contains('did not finish within 1s; giving up')),
+        );
+        // Not "BLE connect aborted", which is what the abort leaves and what a
+        // user's cancel says.
+        expect(
+          errors,
+          contains(
+            '[FlipperClient] reconnect failed: '
+            'Reconnect to Flipper did not finish within 1s',
+          ),
+        );
 
-      final dials = ops.dials;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(ops.dials, dials, reason: 'and it stopped dialling');
+        expect(
+          warnings,
+          isNot(contains(contains('still queued'))),
+          reason: 'it was under way, not queued',
+        );
+
+        final dials = ops.dials;
+        await Future<void>.delayed(const Duration(minutes: 1));
+        expect(ops.dials, dials, reason: 'and it stopped dialling');
+      });
     });
 
     // The abort reaches a connect in flight. One that passes while the
     // platform is still getting ready to dial finds nothing to abort, and the
     // transport it then hands over would start a loop of its own.
-    test('ends when the deadline passed before the dial began', () async {
-      final ops = _Ops(pairingRead: _PairingRead.drops);
-      final client = _Client(
-        ops,
-        beforeDial: const Duration(milliseconds: 1500),
-      )..reconnectTimeout = const Duration(seconds: 1);
-      await client.connect(_device);
+    test('ends when the deadline passed before the dial began', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(pairingRead: _PairingRead.drops);
+        final client = _Client(
+          ops,
+          beforeDial: const Duration(milliseconds: 1500),
+        )..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
 
-      client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
+        client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
 
-      await _until(
-        () => client.sessions.isEmpty,
-        'the reconnect is still running past its deadline',
-      );
-      expect(ops.pairingReads, 0, reason: 'its transport was never opened');
+        await _until(
+          () => client.sessions.isEmpty,
+          'the reconnect is still running past its deadline',
+        );
+        expect(ops.pairingReads, 0, reason: 'its transport was never opened');
+      });
     });
 
     // An abort during the steps after the loop's own dial - here a discovery
     // that takes longer than the deadline - fired the guard of a setup attempt
     // that had already failed. The loop then started the next attempt under a
     // guard of its own, which nothing fired, and waited for a PIN.
-    test('ends when the deadline passes during its redial', () async {
-      final ops = _Ops(
-        pairingRead: _PairingRead.dropsOnce,
-        reachable: true,
-        rediscoveryTakes: const Duration(milliseconds: 1500),
-      );
-      final client = _Client(ops)
-        ..reconnectTimeout = const Duration(seconds: 1);
-      await client.connect(_device);
+    test('ends when the deadline passes during its redial', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(
+          pairingRead: _PairingRead.dropsOnce,
+          reachable: true,
+          rediscoveryTakes: const Duration(milliseconds: 1500),
+        );
+        final client = _Client(ops)
+          ..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
 
-      client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
+        client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
 
-      await _until(
-        () => client.sessions.isEmpty,
-        'the PIN-entry loop is waiting for a PIN past the deadline',
-      );
-      expect(ops.dials, 1, reason: 'the redial did happen');
+        await _until(
+          () => client.sessions.isEmpty,
+          'the PIN-entry loop is waiting for a PIN past the deadline',
+        );
+        expect(ops.dials, 1, reason: 'the redial did happen');
+      });
     });
   });
 
@@ -126,36 +144,142 @@ void main() {
     // session committed it: a reconnect the log had just given up on, which a
     // transfer waiting on it took as its link back, and lost again to the
     // abort's own disconnect.
-    test('is not committed when the deadline passed during it', () async {
-      final ops = _Ops(
-        pairingRead: _PairingRead.answers,
-        reachable: true,
-        rpcStatusSubscribeTakes: const Duration(milliseconds: 1500),
-      );
-      final client = _Client(ops)
-        ..reconnectTimeout = const Duration(seconds: 1);
-      await client.connect(_device);
+    test('is not committed when the deadline passed during it', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(
+          pairingRead: _PairingRead.answers,
+          reachable: true,
+          rpcStatusSubscribeTakes: const Duration(milliseconds: 1500),
+        );
+        final client = _Client(ops)
+          ..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
 
-      client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
-      final restored = await client.waitForRpcSession(
-        const Duration(seconds: 10),
-      );
+        client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
+        final restored = await client.waitForRpcSession(
+          const Duration(seconds: 10),
+        );
 
-      expect(restored, isFalse);
-      expect(client.isConnected, isFalse);
-      expect(
-        ops.disconnectsWhenSubscribed,
-        1,
-        reason: 'the abort was sent while the setup ran',
-      );
-      await _until(() => client.sessions.isEmpty, 'the session did not end');
-      expect(
-        errors,
-        contains(
-          '[FlipperClient] reconnect failed: '
-          'Reconnect to Flipper did not finish within 1s',
-        ),
-      );
+        expect(restored, isFalse);
+        expect(client.isConnected, isFalse);
+        expect(
+          ops.disconnectsWhenSubscribed,
+          1,
+          reason: 'the abort was sent while the setup ran',
+        );
+        await _until(() => client.sessions.isEmpty, 'the session did not end');
+        expect(
+          errors,
+          contains(
+            '[FlipperClient] reconnect failed: '
+            'Reconnect to Flipper did not finish within 1s',
+          ),
+        );
+      });
+    });
+  });
+
+  group('an automatic reconnect queued behind other work', () {
+    // A connect to the other Flipper waiting on its PIN holds the lifecycle
+    // chain for as long as the person takes, and the recovery is queued
+    // behind it. The deadline started only once the chain got to the
+    // recovery, so it bounded nothing while it waited: the session read
+    // connected over a dead link the whole time.
+    test('ends the session where it stands at its deadline', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([const _Open(), const _Open()])
+          ..reconnectTimeout = const Duration(seconds: 1);
+        await client.connect(_device);
+        final states = <FlipperConnectionState>[];
+        client.connectionStream.listen(states.add);
+        final ahead = Completer<void>();
+        unawaited(client.serialized(() => ahead.future));
+
+        client.links[0].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await Future<void>.delayed(const Duration(seconds: 2));
+
+        expect(client.isConnected, isFalse);
+        expect(
+          states.last.connected || states.last.reconnecting,
+          isFalse,
+          reason: 'a terminal disconnect, while the chain is still held',
+        );
+        expect(
+          warnings,
+          contains(contains('its recovery is still queued behind other work')),
+        );
+
+        ahead.complete();
+        await _until(
+          () => client.sessions.isEmpty,
+          'the session was not let go once the chain came free',
+        );
+        expect(client.links, hasLength(1), reason: 'nothing was dialled');
+      });
+    });
+
+    // The settle and the queue both count: the reconnect gets what is left.
+    // The same open takes less than the whole deadline, and succeeds when the
+    // chain is free (`leaves its deadline behind when it succeeds`).
+    test('gets only what is left of its deadline', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([
+          const _Open(),
+          const _Open(takes: Duration(seconds: 1)),
+        ])..reconnectTimeout = const Duration(milliseconds: 1500);
+        await client.connect(_device);
+        unawaited(
+          client.serialized(
+            () => Future<void>.delayed(const Duration(seconds: 1)),
+          ),
+        );
+
+        client.links[0].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await _until(() => client.sessions.isEmpty, 'the reconnect succeeded');
+
+        expect(client.links, hasLength(2), reason: 'it was tried');
+        expect(
+          errors,
+          contains(
+            '[FlipperClient] reconnect failed: '
+            'Reconnect to Flipper did not finish within 1s',
+          ),
+        );
+      });
+    });
+
+    // The chain came free with less of the deadline left than the settle
+    // takes. Past the settle there is nothing to abort yet, and a dial begun
+    // then would run its own course - up to the platform's 60 s.
+    test('dials nothing when its deadline passed during the settle', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([const _Open(), const _Open()])
+          ..reconnectTimeout = const Duration(milliseconds: 1500);
+        await client.connect(_device);
+        unawaited(
+          client.serialized(
+            () => Future<void>.delayed(const Duration(milliseconds: 1800)),
+          ),
+        );
+
+        client.links[0].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await _until(() => client.sessions.isEmpty, 'the reconnect succeeded');
+
+        expect(client.links, hasLength(1), reason: 'nothing was dialled');
+        expect(
+          errors,
+          contains(
+            '[FlipperClient] reconnect failed: '
+            'Reconnect to Flipper did not finish within 1s',
+          ),
+        );
+      });
     });
   });
 
@@ -164,34 +288,39 @@ void main() {
     // during the next reconnect of the same session - a second drop soon
     // after the first is what a Flipper at the edge of range does - logged a
     // deadline that had not passed, and aborted that reconnect.
-    test('leaves its deadline behind when it succeeds', () async {
-      final client = _PlainClient([
-        const _Open(),
-        const _Open(),
-        const _Open(takes: Duration(milliseconds: 1200)),
-      ])..reconnectTimeout = const Duration(milliseconds: 1500);
-      await client.connect(_device);
+    test('leaves its deadline behind when it succeeds', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([
+          const _Open(),
+          const _Open(),
+          const _Open(takes: Duration(milliseconds: 1200)),
+        ])..reconnectTimeout = const Duration(milliseconds: 1500);
+        await client.connect(_device);
 
-      client.links[0].onTransportFault(FlipperTransportError('BLE link lost'));
-      await _until(
-        () => client.links.length == 2 && client.isConnected,
-        'the first reconnect failed',
-      );
-      client.links[1].onTransportFault(FlipperTransportError('BLE link lost'));
-      await _until(
-        () => client.links.length == 3 && client.isConnected,
-        'the second reconnect failed',
-      );
+        client.links[0].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await _until(
+          () => client.links.length == 2 && client.isConnected,
+          'the first reconnect failed',
+        );
+        client.links[1].onTransportFault(
+          FlipperTransportError('BLE link lost'),
+        );
+        await _until(
+          () => client.links.length == 3 && client.isConnected,
+          'the second reconnect failed',
+        );
 
-      expect(warnings, isNot(contains(contains('giving up'))));
+        expect(warnings, isNot(contains(contains('giving up'))));
+      });
     });
 
     // A failure the deadline did not cause keeps its own name. Its cleanup
     // can outlast the deadline - closing a link waits for the platform to say
     // it is down - and the deadline firing then took the failure over.
-    test(
-      'keeps its own error when its cleanup outlasts the deadline',
-      () async {
+    test('keeps its own error when its cleanup outlasts the deadline', () {
+      return _onFakeTime(() async {
         final client = _PlainClient([
           const _Open(),
           _Open(
@@ -217,33 +346,95 @@ void main() {
           ),
         );
         expect(warnings, isNot(contains(contains('giving up'))));
-      },
-    );
+      });
+    });
   });
 
   group('a connect somebody started', () {
     // The other half of the rule. The loop is right for a person at a PIN
     // prompt, and that person has a Cancel: a deadline here would dismiss the
     // prompt under them.
-    test('has no deadline, and still ends on a cancel', () async {
-      final ops = _Ops(pairingRead: _PairingRead.drops);
-      // Long enough that the dialling starts first, and short enough to be
-      // well past when the case looks.
-      final client = _Client(ops, firstIsBle: true)
-        ..reconnectTimeout = const Duration(milliseconds: 800);
+    test('has no deadline, and still ends on a cancel', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(pairingRead: _PairingRead.drops);
+        // Long enough that the dialling starts first, and short enough to be
+        // well past when the case looks.
+        final client = _Client(ops, firstIsBle: true)
+          ..reconnectTimeout = const Duration(milliseconds: 800);
 
-      final connecting = client.connect(_device);
-      await _until(() => ops.dials > 0, 'the loop never started dialling');
-      await Future<void>.delayed(const Duration(milliseconds: 1500));
+        final connecting = client.connect(_device);
+        await _until(() => ops.dials > 0, 'the loop never started dialling');
+        await Future<void>.delayed(const Duration(seconds: 10));
 
-      expect(client.isConnecting, isTrue, reason: 'still waiting for a PIN');
-      expect(warnings, isNot(contains(contains('giving up'))));
+        expect(client.isConnecting, isTrue, reason: 'still waiting for a PIN');
+        expect(warnings, isNot(contains(contains('giving up'))));
 
-      await client.disconnectDevice('dev', link: FlipperLink.ble);
-      await expectLater(
-        connecting.timeout(const Duration(seconds: 5)),
-        throwsA(isA<FlipperTransportError>()),
-      );
+        await client.disconnectDevice('dev', link: FlipperLink.ble);
+        await expectLater(
+          connecting.timeout(const Duration(seconds: 5)),
+          throwsA(isA<FlipperTransportError>()),
+        );
+      });
+    });
+  });
+
+  group('a connect by address', () {
+    setUp(() => uble.UniversalBle.setInstance(_PoweredOnPlugin()));
+
+    // It is bounded so that a remembered Flipper out of range does not hold
+    // the client for the platform's 60 s dial. The bound was a `.timeout()`
+    // on the caller's wait: the attempt went on holding the chain, and the
+    // disconnect sent after it queued behind it.
+    test('under way at its timeout is aborted, and answers once unwound', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(pairingRead: _PairingRead.drops);
+        final client = _Client(ops, firstIsBle: true);
+
+        await expectLater(
+          client.connectBleAddress('dev', timeout: const Duration(seconds: 1)),
+          throwsA(
+            isA<FlipperTransportError>().having(
+              (e) => e.toString(),
+              'message',
+              contains('BLE connect to dev timed out after 1s'),
+            ),
+          ),
+        );
+        expect(
+          client.sessions,
+          isEmpty,
+          reason: 'the attempt had unwound by the time the caller heard',
+        );
+        expect(ops.dials, greaterThan(0), reason: 'it was under way');
+
+        final dials = ops.dials;
+        await Future<void>.delayed(const Duration(minutes: 1));
+        expect(ops.dials, dials, reason: 'and it stopped dialling');
+      });
+    });
+
+    test('still queued at its timeout throws then, and is never made', () {
+      return _onFakeTime(() async {
+        final client = _PlainClient([const _Open()]);
+        final seen = <List<FlipperSessionInfo>>[];
+        client.sessionsStream.listen(seen.add);
+        final ahead = Completer<void>();
+        unawaited(client.serialized(() => ahead.future));
+
+        await expectLater(
+          client.connectBleAddress('dev', timeout: const Duration(seconds: 1)),
+          throwsA(isA<FlipperTransportError>()),
+        );
+        ahead.complete();
+        await Future<void>.delayed(const Duration(seconds: 1));
+
+        expect(client.links, isEmpty, reason: 'nothing was dialled');
+        expect(
+          seen.where((sessions) => sessions.isNotEmpty),
+          isEmpty,
+          reason: 'no session was made for it, even for a moment',
+        );
+      });
     });
   });
 
@@ -252,20 +443,22 @@ void main() {
     // abort sends would wake it once the platform reported the link down; a
     // platform that never does left the step waiting out a five-minute pairing
     // timeout, and then retrying it.
-    test('wakes a setup step the platform never answers', () async {
-      final ops = _Ops(pairingRead: _PairingRead.hangs);
-      final transport = TestBleTransport(testFlipperDevice(), ops);
-      addTearDown(transport.close);
-      await transport.configureConnected('dev');
+    test('wakes a setup step the platform never answers', () {
+      return _onFakeTime(() async {
+        final ops = _Ops(pairingRead: _PairingRead.hangs);
+        final transport = TestBleTransport(testFlipperDevice(), ops);
+        await transport.configureConnected('dev');
 
-      final opening = transport.open();
-      await _until(() => ops.pairingReads > 0, 'the setup never reached it');
-      UniversalBleTransportBase.abortPendingConnect('dev');
+        final opening = transport.open();
+        await _until(() => ops.pairingReads > 0, 'the setup never reached it');
+        UniversalBleTransportBase.abortPendingConnect('dev');
 
-      await expectLater(
-        opening.timeout(const Duration(seconds: 5)),
-        throwsA(isA<FlipperTransportError>()),
-      );
+        await expectLater(
+          opening.timeout(const Duration(seconds: 5)),
+          throwsA(isA<FlipperTransportError>()),
+        );
+        await transport.close();
+      });
     });
 
     // The connection owner is whichever transport took the platform link
@@ -276,28 +469,69 @@ void main() {
     // and the abort names it the way a session does, in canonical form: the
     // check has to compare the canonical ids, or the control below finds
     // nothing.
-    test('leaves another Flipper\'s link alone', () async {
-      const appleId = 'A1B2C3D4-0000-4000-8000-00000000000B';
-      final ops = _Ops(pairingRead: _PairingRead.answers);
-      final other = TestBleTransport(
-        BleDiscoveredDevice(uble.BleDevice(deviceId: appleId, name: 'B')),
-        ops,
-      );
-      addTearDown(other.close);
-      await other.configureConnected(canonicalBleDeviceId(appleId));
-      await other.open();
+    test('leaves another Flipper\'s link alone', () {
+      return _onFakeTime(() async {
+        const appleId = 'A1B2C3D4-0000-4000-8000-00000000000B';
+        final ops = _Ops(pairingRead: _PairingRead.answers);
+        final other = TestBleTransport(
+          BleDiscoveredDevice(uble.BleDevice(deviceId: appleId, name: 'B')),
+          ops,
+        );
+        await other.configureConnected(canonicalBleDeviceId(appleId));
+        await other.open();
 
-      UniversalBleTransportBase.abortPendingConnect('dev');
-      expect(ops.disconnects, 0);
+        UniversalBleTransportBase.abortPendingConnect('dev');
+        expect(ops.disconnects, 0);
 
-      // The control: the same call for its own device does reach it, so the
-      // zero above is the device check and not an abort that reaches nothing.
-      UniversalBleTransportBase.abortPendingConnect(
-        canonicalBleDeviceId(appleId),
-      );
-      expect(ops.disconnects, 1);
+        // The control: the same call for its own device does reach it, so the
+        // zero above is the device check and not an abort that reaches nothing.
+        UniversalBleTransportBase.abortPendingConnect(
+          canonicalBleDeviceId(appleId),
+        );
+        expect(ops.disconnects, 1);
+        await other.close();
+      });
     });
   });
+}
+
+/// Runs [body] on fake time, moving the clock on in small steps until it is
+/// done.
+///
+/// Between steps it yields one turn of the real event loop. Not everything
+/// the library awaits was made on the fake clock: a stream subscription that
+/// has already ended answers its cancel with a future the root zone made, and
+/// what follows that await is scheduled there. A case driven by `fakeAsync`
+/// alone never lets the root zone run, and stops at the first such await.
+///
+/// Everything [body] does - teardown included - happens inside: a timer made
+/// on this clock never fires once the case has left it.
+Future<void> _onFakeTime(Future<void> Function() body) async {
+  final time = FakeAsync();
+  var done = false;
+  Object? failure;
+  StackTrace? trace;
+  time.run((_) {
+    body().then<void>(
+      (_) {
+        done = true;
+      },
+      onError: (Object error, StackTrace stack) {
+        failure = error;
+        trace = stack;
+        done = true;
+      },
+    );
+  });
+  const step = Duration(milliseconds: 10);
+  for (var waited = Duration.zero; !done; waited += step) {
+    if (waited > const Duration(hours: 1)) {
+      fail('the case did not finish in an hour of fake time');
+    }
+    time.elapse(step);
+    await Future<void>.delayed(Duration.zero);
+  }
+  if (failure != null) Error.throwWithStackTrace(failure!, trace!);
 }
 
 final _device = FlipperDevice(
@@ -307,10 +541,11 @@ final _device = FlipperDevice(
   source: testFlipperDevice(),
 );
 
+/// Ten seconds of fake time, counted in polls: a [Stopwatch] reads the real
+/// clock, which fake time does not move.
 Future<void> _until(bool Function() condition, String failure) async {
-  final waited = Stopwatch()..start();
-  while (!condition()) {
-    if (waited.elapsed > const Duration(seconds: 10)) fail(failure);
+  for (var polls = 0; !condition(); polls++) {
+    if (polls > 500) fail(failure);
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 }
@@ -459,6 +694,18 @@ class _Ops implements BleOps {
     disconnects++;
     _linkUp = false;
   }
+}
+
+/// The plugin, for the one read a connect by address makes of it before it
+/// dials: the adapter is on.
+class _PoweredOnPlugin extends uble.UniversalBlePlatform {
+  @override
+  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async =>
+      uble.AvailabilityState.poweredOn;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('not on this path: ${invocation.memberName}');
 }
 
 /// A client whose first link is [first], a plain one that is up at once -
