@@ -15,8 +15,11 @@
 // the only plugin call on this path is the availability read, and the fake
 // answers it.
 import 'package:flipperlib/flipperlib.dart';
+import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/universal_ble.dart' as uble;
+
+import 'plain_link.dart';
 
 /// The plugin, with the one read this path makes answered and everything else
 /// a failure rather than a default - a call that should not happen here should
@@ -31,16 +34,15 @@ class _PoweredOnPlugin extends uble.UniversalBlePlatform {
       throw UnsupportedError('not on this path: ${invocation.memberName}');
 }
 
-/// The real client with the link stood in for: `connect` is public and
-/// overridable, and `reboot_refusal_test.dart` and
-/// `storage_write_restart_test.dart` already take it this way.
+/// The real client with the link stood in for, at `openTransport`: what is
+/// handed there is the device the link is opened for.
 class _Client extends FlipperClient {
   final List<FlipperDevice> handed = [];
 
   @override
-  Future<FlipperDevice> connect(FlipperDevice device) async {
+  Future<Transport> openTransport(FlipperDevice device) async {
     handed.add(device);
-    return device;
+    return PlainLink();
   }
 }
 
@@ -58,11 +60,11 @@ void main() {
 
     final device = await client.connectBleAddress(stored, name: 'Flipper Zoe');
 
-    // One object, so one assertion: `connect` is handed the device this method
-    // built, returns it, and `_rememberDevice` stores that same instance. The
-    // id reaching `connect` is the one that matters - it is what the transport
-    // registers its callback dispatch under - and the cache key is the second
-    // case's subject.
+    // One object, so one assertion: the link is opened for the device this
+    // method built, which it returns, and `_rememberDevice` stores that same
+    // instance. The id the link is opened for is the one that matters - it is
+    // what the transport registers its callback dispatch under - and finding
+    // the live session again is the second case's subject.
     expect(client.handed.single.id, reported);
     expect(device.id, same(client.handed.single.id));
   });
@@ -76,17 +78,18 @@ void main() {
     final client = _Client();
     addTearDown(client.dispose);
 
-    await client.connectBleAddress(stored);
-    await client.connectBleAddress(stored);
-    await client.connectBleAddress(reported);
+    final first = await client.connectBleAddress(stored);
+    final again = await client.connectBleAddress(stored);
+    final reportedOne = await client.connectBleAddress(reported);
 
+    expect(client.handed, hasLength(1), reason: 'a later call dialled again');
     expect(
-      identical(client.handed[0], client.handed[1]),
+      identical(again, first),
       isTrue,
       reason: 'the stored spelling did not find the device it just opened',
     );
     expect(
-      identical(client.handed[0], client.handed[2]),
+      identical(reportedOne, first),
       isTrue,
       reason: 'the spelling the plugin reports found a different device',
     );

@@ -574,17 +574,16 @@ extension FlipperStorageApi on FlipperClient {
   /// False when it does not, or when [isCancelled] answers true, before the
   /// wait or during it.
   ///
-  /// The limit is the reconnect's deadline plus the settle before it, rather
-  /// than a guess at how long a reconnect takes: the 30 s this replaced gave
-  /// up on reconnects that were still allowed to succeed, when one dial alone
-  /// can take 60 s. The two are close and not equal. The deadline starts
-  /// after [FlipperClient.reconnectSettle]. A read's wait starts one settle
-  /// earlier, when the reconnect fails its window - hence the settle in the
-  /// limit - and so does a write's that is waiting for its reply. A write
-  /// still sending starts at the drop, the moment a frame fails, so a write
-  /// whose reconnect is queued on the lifecycle chain behind another
-  /// session's gets less than its deadline here. A reconnect that fails
-  /// sooner ends the wait sooner.
+  /// The limit is the reconnect's own deadline, rather than a guess at how
+  /// long a reconnect takes: the 30 s this replaced gave up on reconnects that
+  /// were still allowed to succeed, when one dial alone can take 60 s. Both
+  /// are [FlipperClient.reconnectSettle] + [reconnectTimeout]. The deadline
+  /// is counted from the fault; a write still sending starts its wait at the
+  /// same moment, when a frame fails, and a read's wait - and a write's
+  /// waiting for its reply - starts when the reconnect fails the request,
+  /// once the lifecycle chain has got to it. So the wait never ends before
+  /// the reconnect has: it hears the reconnect's own outcome, and a reconnect
+  /// that fails sooner ends it sooner.
   ///
   /// A cancel is polled for, because [isCancelled] is a question and not an
   /// event. Without it a cancel pressed during the wait was seen only once

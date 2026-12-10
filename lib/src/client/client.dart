@@ -14,6 +14,7 @@ import '../model/device_id.dart';
 import '../model/discovered.dart';
 import '../model/enums.dart';
 import '../model/exceptions.dart';
+import '../session/link_deadline.dart';
 import '../session/session.dart';
 import '../transport/ble/ble.dart';
 import '../transport/transport.dart';
@@ -297,14 +298,17 @@ class FlipperClient {
   ///
   /// One platform dial and the setup after it: universal_ble bounds a dial at
   /// 60 s, and the rest is for the scan stop and [radioSettle] before it and
-  /// the GATT setup on the new link. It starts after [reconnectSettle]. A
-  /// reconnect that has not finished by then fails - for BLE the pending
-  /// connect is aborted, as a user's cancel would abort it, and a step the
-  /// abort does not reach (a dial that began after the deadline, a discovery,
-  /// a step after the PIN-entry loop) fails once it returns; a USB open cannot
-  /// be cancelled, so the attempt fails once the open returns, or gives up at
-  /// [usbOpenTimeout] - and the session ends with a terminal disconnect, as
-  /// for any reconnect that fails.
+  /// the GATT setup on the new link. It is counted from the fault, with
+  /// [reconnectSettle] added to it - and time the reconnect spends queued
+  /// behind other work on the lifecycle chain counts against it. A reconnect
+  /// still queued when it passes is not tried: the session ends where it
+  /// stands. One under way fails - for BLE the pending connect is aborted, as
+  /// a user's cancel would abort it, and a step the abort does not reach (a
+  /// dial that began after the deadline, a discovery, a step after the
+  /// PIN-entry loop) fails once it returns; a USB open cannot be cancelled, so
+  /// the attempt fails once the open returns, or gives up at [usbOpenTimeout].
+  /// Either way the session ends with a terminal disconnect, as for any
+  /// reconnect that fails.
   ///
   /// Only the automatic reconnect gets this deadline. A connect somebody
   /// started can be sitting in a PIN prompt, and that person can cancel it;
@@ -985,6 +989,14 @@ class FlipperClient {
   /// a remembered device is already bonded, so the attempt cannot be sitting
   /// in a PIN prompt, and an address that is out of range would otherwise hold
   /// the client in its connecting state for the platform's own 60 s.
+  ///
+  /// The bound is counted from this call, time queued behind other work on
+  /// the lifecycle chain included. Still queued when it passes, the call
+  /// throws then, and the attempt is not made. Under way, the attempt is
+  /// aborted - as [reconnectTimeout] aborts a reconnect - and the call answers
+  /// with its outcome once it has unwound, so it never reports a failure for
+  /// a link that came up. A timeout throws a [FlipperTransportError] saying
+  /// `timed out after`.
   Future<FlipperDevice> connectBleAddress(
     String address, {
     String? name,
@@ -1020,15 +1032,31 @@ class FlipperClient {
           BleDiscoveredDevice(uble.BleDevice(deviceId: id, name: name)),
         );
     await _awaitBleAvailable(bleAvailabilityWait);
+    final deadline = LinkDeadline(
+      timeout,
+      'BLE connect to $id timed out after ${timeout.inSeconds}s',
+    );
+    var started = false;
+    final attempt = serialized(() async {
+      started = true;
+      if (deadline.hasPassed) throw FlipperTransportError(deadline.failure);
+      return (await _openLocked(device, deadline: deadline)).device;
+    });
     try {
-      final connected = await connect(device).timeout(timeout);
+      final connected = await Future.any([
+        attempt,
+        deadline.passed.then(
+          (_) => started
+              ? attempt
+              : Future<FlipperDevice>.error(
+                  FlipperTransportError(deadline.failure),
+                ),
+        ),
+      ]);
       _rememberDevice(connected);
       return connected;
-    } on TimeoutException {
-      await disconnectDevice(id, link: FlipperLink.ble);
-      throw FlipperTransportError(
-        'BLE connect to $id timed out after ${timeout.inSeconds}s',
-      );
+    } finally {
+      deadline.cancel();
     }
   }
 
@@ -1376,6 +1404,7 @@ class FlipperClient {
   Future<FlipperSession> _openLocked(
     FlipperDevice device, {
     bool activate = true,
+    LinkDeadline? deadline,
   }) async {
     final key = _deviceKey(device);
     final existing = _sessions[key];
@@ -1420,7 +1449,7 @@ class FlipperClient {
     final takesFront = activate || previous == null || !previous.isConnected;
     if (takesFront) _activateLocked(session);
     try {
-      await session.establishLocked();
+      await session.establishLocked(deadline: deadline);
     } catch (error) {
       _dropSessionLocked(session);
       if (takesFront) {
