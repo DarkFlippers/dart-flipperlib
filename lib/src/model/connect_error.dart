@@ -171,14 +171,14 @@ class FlipperBluetoothOffError implements Exception {
 /// and not to the other. qUnleashed#366.
 ///
 /// That divergence is the defect, and it was latent rather than something a
-/// user hit: the only caller that acts on the drop reading is
-/// `storageWriteChunked`, and every failure that reaches its catch today is
-/// either a `FlipperTransportError` (matched by type) or carries a constant
-/// whole - a failed write and a frame the link went under are both failed with
-/// a `FlipperTransportError`, and a teardown or a reconnect prefixes
-/// `Disconnected:`. Neither of the six sites is on that path. What the two
-/// readings disagreeing cost is the next caller, and a reword of either
-/// sentence away from the constants' case.
+/// user hit: the callers in this library that act on the drop reading are
+/// `storageWriteChunked` and `storageReadChunked`, and every failure that
+/// reaches their catch today is either a `FlipperTransportError` (matched by
+/// type) or carries a constant whole - a failed write and a frame the link
+/// went under are both failed with a `FlipperTransportError`, and a teardown
+/// or a reconnect prefixes `Disconnected:`. None of the six sites is on that
+/// path. What the two readings disagreeing cost is the next caller, and a
+/// reword of either sentence away from the constants' case.
 ///
 /// Case-insensitive because the sentences are written for a person at the
 /// throw site, and whether the words land mid-sentence or start one is not a

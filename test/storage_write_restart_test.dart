@@ -7,22 +7,23 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// Restarting an upload the link died under.
 ///
-/// `storageWriteChunked` is the only caller of `isLinkDropError` inside this
-/// library that acts on the answer: a drop waits for the automatic reconnect
-/// and sends the file again from offset 0, anything else is rethrown. (The app
-/// has a second one, in the archive sync.) So the predicate's reading of a
-/// sentence is visible here as a second attempt, which is what makes this the
-/// file the case-sensitivity bug belongs in: the two sentences that embed a
-/// transport constant's words in a longer one, at six sites between them, were
-/// not drops to it while the dialog for the same event called them a device
-/// out of range. qUnleashed#366.
+/// `storageWriteChunked` acts on what `isLinkDropError` answers: a drop waits
+/// for the automatic reconnect and sends the file again from offset 0,
+/// anything else is rethrown. (`storageReadChunked` acts on it too since
+/// dart-flipperlib#42, going on from the window it lost - see
+/// `storage_read_restart_test.dart`.) So the
+/// predicate's reading of a sentence is visible here as a second attempt,
+/// which is what makes this the file the case-sensitivity bug belongs in: the
+/// two sentences that embed a transport constant's words in a longer one, at
+/// six sites between them, were not drops to it while the dialog for the same
+/// event called them a device out of range. qUnleashed#366.
 ///
 /// Those two sentences do not reach this catch today - every failure that does
 /// is either a `FlipperTransportError`, which matches by type, or carries a
 /// constant whole, because a failed write and a frame the link went under are
 /// both failed with a `FlipperTransportError`, and a teardown or a reconnect
 /// prefixes `Disconnected:`. What is pinned here is therefore the
-/// predicate's contract through the one path that acts on it, not a crash
+/// predicate's contract through a path that acts on it, not a crash
 /// anybody saw: if a sentence that names a dropped link arrives, the upload
 /// restarts.
 ///
@@ -30,13 +31,22 @@ import 'package:flutter_test/flutter_test.dart';
 /// `FlipperClient`, so a fake cannot override it - the real body runs, the
 /// same way `storage_read_cancel_test.dart` works one layer down.
 class _Flipper extends FlipperClient {
-  _Flipper({this.failAttemptOneWith, this.failLaterWith, this.onDrop});
+  _Flipper({
+    this.failAttemptOneWith,
+    this.failLaterWith,
+    this.onDrop,
+    this.dropAtFrame = 2,
+  });
 
-  /// What the link throws two frames into the first upload.
+  /// What the link throws [dropAtFrame] frames into the first upload.
   final Object? failAttemptOneWith;
 
-  /// What it throws two frames into every attempt after the first. Null means
-  /// the restart succeeds.
+  /// The frame the link dies at, instead of sending it. At 1 no frame of the
+  /// attempt went out.
+  final int dropAtFrame;
+
+  /// What it throws [dropAtFrame] frames into every attempt after the first.
+  /// Null means the restart succeeds.
   final Object? failLaterWith;
 
   /// Run as the link dies, for a test that wants to cancel at that moment.
@@ -47,12 +57,20 @@ class _Flipper extends FlipperClient {
   /// The bytes each attempt managed to send, in order.
   final attempts = <List<int>>[];
 
-  /// How many times the restart asked for the session back.
-  int waits = 0;
+  /// How long each wait for the session back was asked to last, in order.
+  final waits = <Duration>[];
 
-  /// Whether the session is taken to come back. False is a reconnect that
-  /// never finished.
-  bool rpcComesBack = true;
+  /// What a wait answers, in place of the real one. Null is the real wait,
+  /// which answers at once (see [mode]); a wait that never answers is a
+  /// reconnect still under way.
+  Future<bool> Function()? waitAnswer;
+
+  /// How many deletes reached the Flipper - the cleanup of a cancelled write.
+  int deletes = 0;
+
+  /// Every write frame that went out, the empty one that closes a cancelled
+  /// write included.
+  int framesTaken = 0;
 
   /// A reconnect that has already happened by the time it is asked about: the
   /// client is in RPC mode over a live transport, so the real
@@ -67,12 +85,12 @@ class _Flipper extends FlipperClient {
 
   @override
   Future<bool> waitForRpcSession(Duration timeout) {
-    waits++;
-    if (!rpcComesBack) return Future.value(false);
-    return super.waitForRpcSession(timeout);
+    waits.add(timeout);
+    return waitAnswer?.call() ?? super.waitForRpcSession(timeout);
   }
 
-  /// The pacing ping, which `storageWriteChunked` interleaves every 16 frames
+  /// The partial file's delete after a cancel, counted in [deletes], and the
+  /// pacing ping, which `storageWriteChunked` interleaves every 16 frames
   /// on a transport that is not BLE. None of the files below is big enough to
   /// reach one - a case over 8192 bytes would, and without this it would reach
   /// the real `callRpcFrames`, be refused for want of a session with the exact
@@ -88,7 +106,10 @@ class _Flipper extends FlipperClient {
     bool retainFrames = true,
     bool interleavable = false,
     bool pipelined = true,
-  }) async => const [];
+  }) async {
+    if (request.hasStorageDeleteRequest()) deletes++;
+    return const [];
+  }
 
   @override
   Future<List<Main>> callRpcFramesMulti(
@@ -106,10 +127,11 @@ class _Flipper extends FlipperClient {
       await Future<void>.delayed(Duration.zero);
       frames++;
       final dies = attempt == 1 ? failAttemptOneWith : failLaterWith;
-      if (dies != null && frames == 2) {
+      if (dies != null && frames == dropAtFrame) {
         onDrop?.call();
         throw dies;
       }
+      framesTaken++;
       sent.addAll(frame.storageWriteRequest.file.data);
     });
     return const [];
@@ -141,6 +163,18 @@ class _LiveTransport extends Transport {
 List<int> _bytes(int length) => List<int>.generate(length, (i) => i & 0xff);
 
 void main() {
+  late List<String> warnings;
+  late List<String> errors;
+  setUp(() {
+    warnings = [];
+    errors = [];
+    Log.sink = (level, message) {
+      if (level == FlipperLogLevel.warning) warnings.add(message);
+      if (level == FlipperLogLevel.error) errors.add(message);
+    };
+  });
+  tearDown(() => Log.sink = null);
+
   // The regression. Both sentences are raised verbatim by the library -
   // `client.dart` and `session/session.dart` for the first,
   // `transport/ble/link.dart` for the second - and neither matched the
@@ -170,9 +204,27 @@ void main() {
           file,
           reason: 'and sent the whole file again, from offset 0',
         );
-        expect(client.waits, 1, reason: 'after waiting for the session back');
+        expect(
+          client.waits,
+          hasLength(1),
+          reason: 'after waiting for the session back',
+        );
       });
     }
+
+    // The reconnect's own deadline, not a guess at it: the 30 s this was
+    // gave up on reconnects that were still allowed to succeed.
+    test('waits as long as the reconnect may take, and the settle', () async {
+      final client = _Flipper(
+        failAttemptOneWith: FlipperTransportError('BLE write failed'),
+      )..reconnectTimeout = const Duration(seconds: 42);
+
+      await client.storageWriteChunked('/ext/nfc/x.nfc', _bytes(2000));
+
+      expect(client.waits, [
+        FlipperClient.reconnectSettle + const Duration(seconds: 42),
+      ]);
+    });
 
     test('restarts after a transport error', () async {
       final file = _bytes(2000);
@@ -209,7 +261,11 @@ void main() {
         );
 
         expect(client.attempts, hasLength(2));
-        expect(client.waits, 1);
+        expect(client.waits, hasLength(1));
+        expect(errors, [
+          '[Storage] write "/ext/nfc/x.nfc" failed after its restart: '
+              'Bad state: BLE transport closed again',
+        ]);
       },
     );
 
@@ -218,7 +274,7 @@ void main() {
     test('is not restarted when the session does not come back', () async {
       final client = _Flipper(
         failAttemptOneWith: StateError('BLE transport closed'),
-      )..rpcComesBack = false;
+      )..waitAnswer = () async => false;
 
       await expectLater(
         client.storageWriteChunked('/ext/nfc/x.nfc', _bytes(2000)),
@@ -231,7 +287,7 @@ void main() {
         ),
       );
 
-      expect(client.waits, 1, reason: 'it asked');
+      expect(client.waits, hasLength(1), reason: 'it asked');
       expect(
         client.attempts,
         hasLength(1),
@@ -255,7 +311,7 @@ void main() {
       );
 
       expect(client.attempts, hasLength(1));
-      expect(client.waits, 0);
+      expect(client.waits, isEmpty);
     });
 
     test('is not restarted and reaches the caller', () async {
@@ -273,7 +329,7 @@ void main() {
       );
 
       expect(client.attempts, hasLength(1));
-      expect(client.waits, 0);
+      expect(client.waits, isEmpty);
     });
 
     // The near miss the shared reading has to keep out: a firmware error whose
@@ -289,13 +345,199 @@ void main() {
       );
 
       expect(client.attempts, hasLength(1));
-      expect(client.waits, 0);
+      expect(client.waits, isEmpty);
     });
   });
 
-  // A cancel decided while the link was dying is a cancel, not a restart: the
-  // check for it comes first in the catch, and swapping the two would re-send
-  // a whole file the user had just stopped.
+  // A cancel pressed while the upload waits for its link. Nothing is sent and
+  // nothing deleted then: from here it cannot be known whether the lost
+  // attempt reached the Flipper. If it did not, the file being replaced is
+  // whole, and deleting it would cost the user the file they had.
+  // dart-flipperlib#40. If it did, a partial file is there, and the warning
+  // is what says so: the caller hears only "cancelled".
+  group('an upload cancelled while it waits for its link', () {
+    test('leaves the file whole when no frame had gone out', () async {
+      var cancelled = false;
+      final client =
+          _Flipper(
+              failAttemptOneWith: StateError('BLE transport closed'),
+              dropAtFrame: 1,
+            )
+            ..waitAnswer = () async {
+              cancelled = true;
+              return true;
+            };
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/nfc/x.nfc',
+          _bytes(2000),
+          isCancelled: () => cancelled,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.attempts, [<int>[]], reason: 'nothing went out, ever');
+      expect(client.deletes, 0, reason: 'and the file is left as it was');
+      expect(warnings, isEmpty, reason: 'with no partial file to speak of');
+    });
+
+    test(
+      'deletes nothing when frames had gone out, and says one may be left',
+      () async {
+        var cancelled = false;
+        final client =
+            _Flipper(failAttemptOneWith: StateError('BLE transport closed'))
+              ..waitAnswer = () async {
+                cancelled = true;
+                return true;
+              };
+
+        await expectLater(
+          client.storageWriteChunked(
+            '/ext/nfc/x.nfc',
+            _bytes(2000),
+            isCancelled: () => cancelled,
+          ),
+          throwsA(isA<FlipperWriteCancelledException>()),
+        );
+
+        expect(client.attempts, hasLength(1), reason: 'no restart');
+        expect(client.deletes, 0);
+        expect(warnings, [
+          '[Storage] write "/ext/nfc/x.nfc" cancelled without deleting its '
+              'partial file (the write failed: Bad state: BLE transport '
+              'closed); 1 frame(s) of it were handed to the link, so one may '
+              'be left in its place',
+        ]);
+      },
+    );
+
+    test('ends a wait that has not answered', () async {
+      var cancelled = false;
+      final client =
+          _Flipper(failAttemptOneWith: StateError('BLE transport closed'))
+            ..waitAnswer = () {
+              Timer.run(() => cancelled = true);
+              return Completer<bool>().future;
+            };
+
+      await expectLater(
+        client
+            .storageWriteChunked(
+              '/ext/nfc/x.nfc',
+              _bytes(2000),
+              isCancelled: () => cancelled,
+            )
+            .timeout(const Duration(seconds: 3)),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.attempts, hasLength(1));
+      expect(client.deletes, 0);
+      expect(warnings, [contains('1 frame(s) of it were handed to the link')]);
+    });
+  });
+
+  // A cancel the restart meets. It is the same cancel as any other: what the
+  // restart's link failing under it leaves on the Flipper is said, and the
+  // caller hears that it was cancelled, not how the link failed.
+  group('a restart that is cancelled', () {
+    test('as its link drops again says what it left', () async {
+      var drops = 0;
+      var cancelled = false;
+      final client = _Flipper(
+        failAttemptOneWith: StateError('BLE transport closed'),
+        failLaterWith: StateError('BLE transport closed again'),
+        onDrop: () => cancelled = ++drops == 2,
+      );
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/nfc/x.nfc',
+          _bytes(2000),
+          isCancelled: () => cancelled,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.attempts, hasLength(2));
+      expect(warnings, [
+        '[Storage] write "/ext/nfc/x.nfc" cancelled without deleting its '
+            'partial file (the write failed: Bad state: BLE transport closed '
+            'again); 1 frame(s) of it were handed to the link, so one may be '
+            'left in its place',
+      ]);
+    });
+
+    // After the wait and before the restart's first frame: the restart sends
+    // nothing, and what the lost attempt left is said - with no failure in
+    // the sentence, because the cancel was not one.
+    test('before its first frame says what the lost attempt left', () async {
+      final client = _Flipper(
+        failAttemptOneWith: StateError('BLE transport closed'),
+      );
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/nfc/x.nfc',
+          _bytes(2000),
+          isCancelled: () => client.attempts.length == 2,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.attempts, [hasLength(512), isEmpty]);
+      expect(client.framesTaken, 1, reason: 'the restart sent nothing');
+      expect(warnings, [
+        '[Storage] write "/ext/nfc/x.nfc" cancelled without deleting its '
+            'partial file; 1 frame(s) of it were handed to the link, so one '
+            'may be left in its place',
+      ]);
+    });
+  });
+
+  // A cancel with no link drop anywhere. Before the first frame nothing has
+  // reached the Flipper, and the empty frame that closes a write would open
+  // the file being replaced - truncating it - for the delete after it to
+  // remove: an app update cancelled before it began would uninstall the app.
+  group('an upload cancelled on a live link', () {
+    test('before its first frame sends nothing and deletes nothing', () async {
+      final client = _Flipper();
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/apps/x.fap',
+          _bytes(2000),
+          isCancelled: () => true,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.framesTaken, 0);
+      expect(client.deletes, 0);
+      expect(warnings, isEmpty);
+    });
+
+    test('after it closes the write and deletes what it wrote', () async {
+      final client = _Flipper();
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/apps/x.fap',
+          _bytes(2000),
+          isCancelled: () => client.framesTaken == 1,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.framesTaken, 2, reason: 'a frame, then the empty one');
+      expect(client.deletes, 1);
+    });
+  });
+
+  // A cancel decided while the link was dying is a cancel, not a restart, and
+  // nothing waits for the link on its behalf.
   group('an upload cancelled as the link died', () {
     test('is not restarted and says it was cancelled', () async {
       var dropped = false;
@@ -320,7 +562,57 @@ void main() {
       );
 
       expect(client.attempts, hasLength(1));
-      expect(client.waits, 0, reason: 'a cancel never reaches the wait');
+      expect(client.waits, isEmpty, reason: 'a cancel never reaches the wait');
+      expect(warnings, [
+        '[Storage] write "/ext/nfc/x.nfc" cancelled without deleting its '
+            'partial file (the write failed: Bad state: BLE transport '
+            'closed); 1 frame(s) of it were handed to the link, so one may be '
+            'left in its place',
+      ], reason: 'and the partial file it may leave is said');
+    });
+
+    // Not only a drop: any failure the caller meets while cancelling is the
+    // cancel it asked for, and the warning names what the write failed with.
+    test('is a cancel whatever the write failed with', () async {
+      var failed = false;
+      final client = _Flipper(
+        failAttemptOneWith: TimeoutException('Multi-frame RPC timeout'),
+        onDrop: () => failed = true,
+      );
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/nfc/x.nfc',
+          _bytes(2000),
+          isCancelled: () => failed,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.waits, isEmpty);
+      expect(warnings, [
+        contains('(the write failed: TimeoutException: Multi-frame RPC'),
+      ]);
+    });
+
+    test('says nothing of a partial file when no frame went out', () async {
+      var dropped = false;
+      final client = _Flipper(
+        failAttemptOneWith: StateError('BLE transport closed'),
+        onDrop: () => dropped = true,
+        dropAtFrame: 1,
+      );
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/nfc/x.nfc',
+          _bytes(2000),
+          isCancelled: () => dropped,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(warnings, isEmpty);
     });
   });
 }

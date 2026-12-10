@@ -25,7 +25,9 @@ class _Flipper extends FlipperClient {
   /// A window offset whose request fails instead of answering.
   final int? failWindowAt;
 
-  /// A frame count after which the link drops mid-window.
+  /// A frame count, across windows, after which a window fails mid-way - with
+  /// an error that is not a link drop, so the read does not wait and go on
+  /// (`storage_read_restart_test.dart` has those).
   final int? failAfterFrame;
 
   final requests = <int>[];
@@ -90,7 +92,7 @@ class _Flipper extends FlipperClient {
         pos = chunkEnd;
         await Future<void>.delayed(Duration.zero);
         if (failAfterFrame != null && delivered >= failAfterFrame!) {
-          throw StateError('link dropped mid-window');
+          throw StateError('window failed mid-way');
         }
       } while (pos < end);
       return const [];

@@ -1,7 +1,10 @@
 import 'package:flipperlib/flipperlib.dart';
 import 'package:flipperlib/src/transport/ble/platform.dart';
+import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/universal_ble.dart' as uble;
+
+import 'plain_link.dart';
 
 /// A direct connect to an adapter that is still off once the wait for it is
 /// over is refused, not dialled (qUnleashed#436): see
@@ -99,9 +102,9 @@ class _Client extends FlipperClient {
   final List<FlipperDevice> dialled = [];
 
   @override
-  Future<FlipperDevice> connect(FlipperDevice device) async {
+  Future<Transport> openTransport(FlipperDevice device) async {
     dialled.add(device);
-    return device;
+    return PlainLink();
   }
 }
 

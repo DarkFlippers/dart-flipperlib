@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/universal_ble.dart' as uble;
 import 'package:usb_serial/usb_serial.dart';
 
+import 'ble_fixtures.dart';
+
 /// A USB listing that fails must not end the scan before its BLE phase
 /// (QUNLEASHED-41): see [FlipperUsbListError].
 ///
@@ -90,7 +92,13 @@ void main() {
   });
 
   group('a scan', () {
-    setUp(() => uble.UniversalBle.setInstance(_PoweredOffPlugin()));
+    // Bluetooth off: nothing on a scan's path past the adapter read should
+    // reach the plugin.
+    setUp(
+      () => uble.UniversalBle.setInstance(
+        AdapterPlugin(uble.AvailabilityState.poweredOff),
+      ),
+    );
 
     const noService = FlipperUsbListError('error', _npe);
 
@@ -221,16 +229,4 @@ class _Usb extends UsbPlatform {
   @override
   Future<Transport> openTransport(UsbDiscoveredDevice device) =>
       throw UnsupportedError('not on this path');
-}
-
-/// The plugin with Bluetooth off, and every other call a failure by name -
-/// nothing on a scan's path past the adapter read should reach it.
-class _PoweredOffPlugin extends uble.UniversalBlePlatform {
-  @override
-  Future<uble.AvailabilityState> getBluetoothAvailabilityState() async =>
-      uble.AvailabilityState.poweredOff;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw UnsupportedError('not on this path: ${invocation.memberName}');
 }

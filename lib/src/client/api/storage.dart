@@ -12,6 +12,10 @@ import '../client.dart';
 
 const storageReadWindow = 8192;
 
+/// How often a transfer waiting for its link to come back asks whether it was
+/// cancelled meanwhile.
+const _cancelPoll = Duration(milliseconds: 200);
+
 extension FlipperStorageApi on FlipperClient {
   Future<FlipperRpcBatch<ListResponse>> storageList(
     ListRequest request, {
@@ -58,7 +62,8 @@ extension FlipperStorageApi on FlipperClient {
   /// blocked on an individual frame, and jumping the queue ahead of the
   /// readings the UI does need buys nothing.
   ///
-  /// [isCancelled] is asked once per received frame. When it answers true this
+  /// [isCancelled] is asked once per received frame, and while the read waits
+  /// for a link that dropped (see below). When it answers true at a frame this
   /// throws [FlipperReadCancelledException] at that frame, releases the bytes
   /// gathered so far and sends no further windows. The window in flight
   /// finishes on its own - counted, no longer kept - and stays registered
@@ -70,9 +75,18 @@ extension FlipperStorageApi on FlipperClient {
   /// that froze at the cancel would look like an app that hung - the more so
   /// on firmware that answers a window with the whole file.
   ///
-  /// The limit worth knowing: the question is only asked when a frame arrives.
-  /// A transfer that has stalled consults nothing, so the caller waits out
-  /// [timeout] as it would have anyway. This cancels a read that is moving.
+  /// The limit worth knowing: while a window is in flight, the question is
+  /// only asked when a frame arrives. A transfer that has stalled consults
+  /// nothing, so the caller waits out [timeout] as it would have anyway. This
+  /// cancels a read that is moving, or one waiting for its link.
+  ///
+  /// A link that drops under the read is waited for, as it is for
+  /// [storageWriteChunked], and the read goes on from the start of the window
+  /// it lost, once: a second drop reaches the caller. Each window is a request
+  /// of its own, so the windows already in hand stay. Firmware that sends the
+  /// whole file in one reply starts again from the beginning. A cancel during
+  /// the wait ends the read there, with no window in flight, and a read
+  /// already cancelled when its link dropped is not waited for at all.
   Future<List<int>> storageReadChunked(
     String path, {
     int expectedSize = 0,
@@ -148,12 +162,39 @@ extension FlipperStorageApi on FlipperClient {
 
     try {
       var offset = 0;
+      var restarted = false;
       while (true) {
         // Future.any attaches an error handler to both, so whichever loses -
         // the abandoned window failing on a link drop mid-drain, most likely -
         // is handled rather than reaching the zone as [uncaught].
         inFlight = readWindow(offset);
-        final got = await Future.any([inFlight, cancelled.future]);
+        final int got;
+        try {
+          got = await Future.any([inFlight, cancelled.future]);
+        } catch (e) {
+          // The cancel goes to the caller as it is: its `drained` is the
+          // window still in flight.
+          if (e is FlipperReadCancelledException) rethrow;
+          if (restarted || !isLinkDropError(e)) rethrow;
+          restarted = true;
+          Log.info(
+            '[Storage] read "$path" interrupted by link drop at $offset: $e',
+          );
+          final restored = await _restoredForRestart(isCancelled);
+          if (isCancelled?.call() ?? false) {
+            throw FlipperReadCancelledException(path);
+          }
+          if (!restored) rethrow;
+          // The window that was lost may have delivered part of itself. It is
+          // asked for again from its start, so that part goes.
+          if (total > offset) {
+            final kept = bytes.takeBytes();
+            bytes.add(Uint8List.sublistView(kept, 0, offset));
+            total = offset;
+          }
+          Log.info('[Storage] link restored, reading "$path" from $offset');
+          continue;
+        }
         offset += got;
         if (!ranged || got < storageReadWindow) break;
       }
@@ -352,12 +393,21 @@ extension FlipperStorageApi on FlipperClient {
   /// write ahead of everything the screen was waiting on and described the
   /// heaviest thing the app does as the most urgent.
   ///
-  /// The firmware opens the target with
-  /// CREATE_ALWAYS, so an existing file is truncated by the first frame —
-  /// deleting it beforehand is pointless. [isCancelled] is checked before
-  /// every chunk; on cancellation the firmware's write stream is closed
-  /// cleanly with an empty final frame, the partial file is deleted (best
-  /// effort) and [FlipperWriteCancelledException] is thrown.
+  /// The firmware opens the target with CREATE_ALWAYS, so an existing file is
+  /// truncated by the first frame — deleting it beforehand is pointless.
+  /// [isCancelled] is checked before every chunk, and a cancel throws
+  /// [FlipperWriteCancelledException]. Before the first frame nothing is
+  /// sent, and the file being replaced is left whole. After it the
+  /// firmware's write stream is closed cleanly with an empty final frame and
+  /// the partial file is deleted (best effort).
+  ///
+  /// A link that drops mid-upload is waited for, and the upload sent again
+  /// from the start, once. A cancel during that wait, or one already made
+  /// when an attempt failed, sends and deletes nothing more
+  /// (dart-flipperlib#40). From here it cannot be known whether a frame
+  /// reached the Flipper, and so whether the file being replaced is whole or
+  /// a partial one is in its place: deleting would lose the first. When frames
+  /// had been handed to the link, a warning says a partial file may be left.
   Future<void> storageWriteChunked(
     String path,
     List<int> data, {
@@ -378,6 +428,15 @@ extension FlipperStorageApi on FlipperClient {
 
     final pingPace = transport is! UniversalBleTransportBase;
 
+    // Frames handed to the link, by the latest attempt that handed any. Not
+    // the frames the Flipper has: BLE takes a frame into its TX window before
+    // it is on the air, and a fault drops the window. With none handed over
+    // the file this write replaces is whole. With some it may not be - the
+    // firmware opens the target with CREATE_ALWAYS at the first frame it
+    // decodes, and a session that dies closes the file and keeps what reached
+    // it (rpc_storage.c, `rpc_system_storage_free`).
+    var framesSent = 0;
+
     // Returns true when the upload was cancelled mid-stream (the firmware
     // still received a valid final frame and replied with its ACK).
     Future<bool> upload() async {
@@ -388,6 +447,12 @@ extension FlipperStorageApi on FlipperClient {
           var frameIndex = 0;
           while (true) {
             if (isCancelled?.call() ?? false) {
+              // This attempt has sent nothing. The empty frame below would
+              // open the target with CREATE_ALWAYS - truncating whatever is
+              // there, the file being replaced or a lost attempt's partial
+              // one - for the delete after it to remove: a cancel before the
+              // upload began would cost the file that was there.
+              if (frameIndex == 0) throw FlipperWriteCancelledException(path);
               cancelled = true;
               // Close the firmware's write stream: without a hasNext=false
               // frame its storage handler would stay in the writing state
@@ -418,6 +483,7 @@ extension FlipperStorageApi on FlipperClient {
 
             offset = end;
             frameIndex++;
+            framesSent = frameIndex;
             if (total > 0) onProgress?.call(offset / total);
             if (!hasNext) break;
 
@@ -438,30 +504,60 @@ extension FlipperStorageApi on FlipperClient {
       return cancelled;
     }
 
+    // An attempt that failed while the caller was cancelling anyway is a
+    // cancel, and so is one cancelled during the wait for its link. Whatever
+    // reached the Flipper stays there - the firmware closes a write it loses
+    // and does not delete it - and nothing is deleted from here either, for
+    // the reason the doc gives.
+    //
+    // The caller hears only that it was cancelled, so the warning is the one
+    // place a partial file is mentioned - with the failure the attempt ended
+    // in, when that was not the cancel itself. In a release build of the app
+    // it is also the only line that ties the failure to this write: the
+    // transport and the session log the drop at error, but storage's own line
+    // naming the write is info.
+    void throwIfCancelled(Object failure) {
+      if (!(isCancelled?.call() ?? false)) return;
+      if (framesSent > 0) {
+        final after = failure is FlipperCancelledException
+            ? ''
+            : ' (the write failed: $failure)';
+        Log.warn(
+          '[Storage] write "$path" cancelled without deleting its partial '
+          'file$after; $framesSent frame(s) of it were handed to the link, so '
+          'one may be left in its place',
+        );
+      }
+      throw FlipperWriteCancelledException(path);
+    }
+
+    // Restarted once after a link drop, as the read is. The read goes on from
+    // the window it lost; the write starts again from offset 0, because the
+    // firmware opens the file with CREATE_ALWAYS, which replaces whatever
+    // partial file the lost attempt left.
     bool cancelled;
-    try {
-      cancelled = await upload();
-    } catch (e) {
-      if (isCancelled?.call() ?? false) {
-        // The link died while the caller was cancelling anyway; the firmware
-        // session (and its partial file state) died with it.
-        throw FlipperWriteCancelledException(path);
+    for (var restarted = false; ; restarted = true) {
+      try {
+        cancelled = await upload();
+        break;
+      } catch (e) {
+        throwIfCancelled(e);
+        if (restarted || !isLinkDropError(e)) {
+          Log.error(
+            '[Storage] write "$path" failed'
+            '${restarted ? ' after its restart' : ''}: $e',
+          );
+          rethrow;
+        }
+        Log.info('[Storage] write "$path" interrupted by link drop: $e');
+        final restored = await _restoredForRestart(isCancelled);
+        // A cancel during the wait is a cancel, even when the wait ended
+        // without the link, and no restart is started for it.
+        // dart-flipperlib#40.
+        throwIfCancelled(e);
+        if (!restored) rethrow;
+        Log.info('[Storage] link restored, restarting write "$path"');
       }
-      if (!isLinkDropError(e)) {
-        Log.error('[Storage] write "$path" failed: $e');
-        rethrow;
-      }
-      // The link dropped mid-upload and the firmware lost the partial file.
-      // If the automatic reconnect restores the session, restart the upload
-      // exactly once — the firmware opens the file with CREATE_ALWAYS, so a
-      // restart from offset 0 is safe.
-      Log.info('[Storage] write "$path" interrupted by link drop: $e');
-      final restored = await waitForRpcSession(const Duration(seconds: 30));
-      if (!restored) {
-        rethrow;
-      }
-      Log.info('[Storage] link restored, restarting write "$path"');
-      cancelled = await upload();
     }
 
     if (cancelled) {
@@ -471,6 +567,40 @@ extension FlipperStorageApi on FlipperClient {
 
     onProgress?.call(1.0);
     Log.info('[Storage] write "$path" complete');
+  }
+
+  /// Waits for a transfer's session to come back - the task's own session
+  /// inside a task, the active one outside - for the transfer to go on in.
+  /// False when it does not, or when [isCancelled] answers true, before the
+  /// wait or during it.
+  ///
+  /// The limit is the reconnect's own deadline, rather than a guess at how long
+  /// a reconnect takes: the 30 s this replaced gave up on reconnects that were
+  /// still allowed to succeed, when one dial alone can take 60 s. Both are
+  /// [reconnectWindow]. The deadline runs from the fault, and no wait starts
+  /// before it. A frame that fails starts one as the transport reports the
+  /// drop. Anything else starts when the recovery fails it: once the lifecycle
+  /// chain has got to it, or at the deadline if the recovery was still queued.
+  /// So the wait does not give up before the reconnect's deadline, and a
+  /// reconnect past its deadline can no longer commit; one that ends sooner
+  /// ends the wait with its own outcome.
+  ///
+  /// A cancel is polled for, because [isCancelled] is a question and not an
+  /// event. Without it a cancel pressed during the wait was seen only once
+  /// the wait was over.
+  Future<bool> _restoredForRestart(bool Function()? isCancelled) async {
+    if (isCancelled?.call() ?? false) return false;
+    final restored = waitForRpcSession(reconnectWindow);
+    if (isCancelled == null) return restored;
+    final cancelled = Completer<bool>();
+    final poll = Timer.periodic(_cancelPoll, (_) {
+      if (!cancelled.isCompleted && isCancelled()) cancelled.complete(false);
+    });
+    try {
+      return await Future.any([restored, cancelled.future]);
+    } finally {
+      poll.cancel();
+    }
   }
 
   // Best-effort cleanup of an interrupted upload's partial file.

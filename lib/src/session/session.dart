@@ -11,6 +11,7 @@ import '../model/enums.dart';
 import '../model/exceptions.dart';
 import '../transport/ble/ble.dart';
 import '../transport/transport.dart';
+import 'link_deadline.dart';
 import 'protocol.dart';
 import 'queue.dart';
 
@@ -102,7 +103,7 @@ class FlipperSession {
   void abortConnectInFlight() {
     if (_linkPhase != LinkPhase.connecting) return;
     if (device.isBle) {
-      UniversalBleTransportBase.abortPendingConnect();
+      UniversalBleTransportBase.abortPendingConnect(device.id);
     }
   }
 
@@ -111,7 +112,53 @@ class FlipperSession {
   // Opens a transport and commits the session. Runs on the client's lifecycle
   // chain; _reconnectLocked keeps the queue and the device-info cache alive
   // across re-establishment.
-  Future<FlipperDevice> establishLocked() async {
+  //
+  // [deadline] bounds the whole attempt, and only an automatic reconnect and a
+  // connect by address give one - see [FlipperClient.reconnectTimeout] and
+  // [FlipperClient.connectBleAddress]. It is counted from before the attempt
+  // began, so it can have passed already: then nothing is dialled. When it
+  // passes during the attempt, a BLE attempt is aborted through
+  // [abortConnectInFlight]: a dial in progress fails, and so does the
+  // transport's PIN-entry loop. What the abort cannot reach - nothing dialling
+  // yet, a USB open, a step past the last one it can fail - is stopped at the
+  // checks in [_establishLocked], so an attempt never commits after its
+  // deadline.
+  //
+  // Only while the attempt has not failed: one that already failed, and is
+  // closing its transport when the deadline passes, keeps its own error.
+  Future<FlipperDevice> establishLocked({LinkDeadline? deadline}) async {
+    if (deadline == null) return _establishLocked();
+    var expired = false;
+    var settled = false;
+    unawaited(
+      deadline.passed.then((_) {
+        if (settled) return;
+        expired = true;
+        Log.warn('[FlipperClient] ${deadline.failure}; giving up');
+        abortConnectInFlight();
+      }),
+    );
+    try {
+      return await _establishLocked(
+        expired: () => expired,
+        onFailed: () => settled = true,
+      );
+    } catch (error) {
+      if (!expired) rethrow;
+      // What the abort leaves behind is "BLE connect aborted", which reads as
+      // somebody's cancel. Nobody cancelled.
+      throw FlipperTransportError(deadline.failure);
+    } finally {
+      settled = true;
+    }
+  }
+
+  // [onFailed] is told the moment the attempt has failed, before its cleanup
+  // - which can outlast a deadline that passes during it.
+  Future<FlipperDevice> _establishLocked({
+    bool Function()? expired,
+    void Function()? onFailed,
+  }) async {
     // A running scan competes with the connection for the radio. stopScan
     // returns once the platform scan is torn down; the settle then lets the
     // radio come free before the link is claimed.
@@ -129,14 +176,34 @@ class FlipperSession {
       '(${device.link.name}:${device.id})',
     );
     Transport? transport;
+    // An abort that came too late to fail the step it landed in. Before the
+    // dial: the deadline passed before this attempt got going - during a
+    // reconnect's close of the old link or its settle, while a connect by
+    // address called off a wait, or while the scan stopped and the radio
+    // settled - with nothing to abort yet. Before `open`: it passed before the
+    // dial took the platform link, or during discovery after it, where the
+    // abort only sends a disconnect - and `open` would start a PIN-entry loop
+    // the abort is already past. After `open`: past its PIN-entry loop the
+    // abort only sends a disconnect too, which the platform may not have
+    // reported yet, and committing the link would report a connect the deadline
+    // had given up on, then lose it to that disconnect.
+    void stopAtDeadline() {
+      if (expired?.call() ?? false) {
+        throw FlipperTransportError('the deadline passed');
+      }
+    }
+
     try {
-      // Bounded for USB only. A BLE connect is already bounded a layer up
-      // (`connectBleAddress`) and a scanned one is deliberately not - it can
-      // be sitting in a PIN prompt, which is a person answering, and
-      // `abortConnectInFlight` can cancel it. Neither is true of a cable:
-      // nothing bounded it and nothing could cancel it, so an answer that
-      // never came held this session and everything queued behind it for the
-      // life of the process.
+      stopAtDeadline();
+      // Bounded here for USB only. A BLE connect is bounded elsewhere or
+      // deliberately not: `connectBleAddress` bounds a dial to a remembered
+      // device, an automatic reconnect has its deadline, and a connect to a
+      // scanned device has neither - it can be sitting in a PIN prompt, which
+      // is a person answering, and `abortConnectInFlight` can cancel it.
+      // A USB open has nothing above it that bounds it - the deadline is
+      // checked only once it returns - and nothing can cancel it, so an
+      // answer that never came held this session and everything queued
+      // behind it for the life of the process.
       final opening = _client.openTransport(device);
       transport = device.isUsb
           ? await openWithin(
@@ -145,8 +212,11 @@ class FlipperSession {
               () => '${device.name} (${device.link.name}:${device.id})',
             )
           : await opening;
+      stopAtDeadline();
       await transport.open();
+      stopAtDeadline();
     } catch (error) {
+      onFailed?.call();
       _linkPhase = LinkPhase.disconnected;
       _clearConnecting();
       Log.error(
@@ -158,6 +228,7 @@ class FlipperSession {
     }
 
     if (gen != _sessionGen) {
+      onFailed?.call();
       _linkPhase = LinkPhase.disconnected;
       _clearConnecting();
       await transport.close();
@@ -243,25 +314,91 @@ class FlipperSession {
     // must judge the dead session by its actual lifetime, not by how long the
     // recovery sat in the queue.
     if (gen == _sessionGen) _sessionUptime.stop();
+    // The reconnect's deadline is counted from the fault, not from when the
+    // chain gets to the recovery: an operation ahead of it - a connect to the
+    // other Flipper waiting on its PIN, which nothing bounds - held this
+    // session reading connected over a dead link for as long as it took.
+    //
+    // Still queued when the deadline passes, the session is torn down where it
+    // stands, off the chain, and only this session is touched. After a fault
+    // the transport reported, its link is already closed and the teardown
+    // reaches no radio. ERROR_DECODE, an RX desync and an error on the byte
+    // stream schedule this with the transport still open, and there the close
+    // can reach the radio - but only for this Flipper. On BLE the disconnect is
+    // addressed to this Flipper's id, and goes out only while this transport is
+    // still the connection owner, whichever transport dialled last; once
+    // another has dialled since this one's - one ahead on the chain, or the
+    // other Flipper's at any time - it sends none (dart-flipperlib#45). A USB
+    // close is this port's alone. Leaving the registry is the facade's, and is
+    // done in chain order, by this recovery once the chain gets to it.
+    final deadline = LinkDeadline(
+      _client.reconnectWindow,
+      'Reconnect to ${device.name} did not finish within '
+      '${_client.reconnectTimeout.inSeconds}s',
+    );
+    var started = false;
+    Future<void>? endedQueued;
     unawaited(
-      _client.serialized(() async {
-        if (gen != _sessionGen) return;
-        // Short-circuits as it did when it was one condition:
-        // `_mayAutoReconnect` counts the streak, so it is asked only when
-        // reconnecting is on at all.
-        final unstable = _client.autoReconnect && !_mayAutoReconnect();
-        if (!_client.autoReconnect || unstable) {
-          // Marked before the teardown, which reports the session gone
-          // before it has closed the link: a host that waits again on that
-          // report must already find the Flipper marked.
-          if (unstable) _client.onReconnectWithheld(this);
-          await teardownLocked(reason);
-          _client.onSessionEnded(this);
-          return;
-        }
-        await _reconnectLocked(reason);
+      deadline.passed.then((_) {
+        if (started || gen != _sessionGen) return;
+        Log.warn(
+          '[FlipperClient] ${device.name} faulted '
+          '${deadline.limit.inSeconds}s ago and its recovery is still queued '
+          'behind other work; ending the session',
+        );
+        endedQueued = _endQueued(reason);
       }),
     );
+    unawaited(
+      _client.serialized(() async {
+        started = true;
+        try {
+          // The deadline tore the session down while this was queued; what
+          // is left of ending it is the registry's part.
+          final ended = endedQueued;
+          if (ended != null) {
+            await ended;
+            _client.onSessionEnded(this);
+            return;
+          }
+          await _recoverLocked(gen, reason, deadline);
+        } finally {
+          deadline.cancel();
+        }
+      }),
+    );
+  }
+
+  // The teardown a fault recovery still queued at its deadline does where it
+  // stands. Nothing awaits it but that recovery, so it says what failed.
+  Future<void> _endQueued(Object reason) async {
+    try {
+      await teardownLocked(reason);
+    } catch (error) {
+      Log.error('[FlipperClient] teardown of ${device.name} failed: $error');
+    }
+  }
+
+  Future<void> _recoverLocked(
+    int gen,
+    Object reason,
+    LinkDeadline deadline,
+  ) async {
+    if (gen != _sessionGen) return;
+    // Short-circuits as it did when it was one condition:
+    // `_mayAutoReconnect` counts the streak, so it is asked only when
+    // reconnecting is on at all.
+    final unstable = _client.autoReconnect && !_mayAutoReconnect();
+    if (!_client.autoReconnect || unstable) {
+      // Marked before the teardown, which reports the session gone
+      // before it has closed the link: a host that waits again on that
+      // report must already find the Flipper marked.
+      if (unstable) _client.onReconnectWithheld(this);
+      await teardownLocked(reason);
+      _client.onSessionEnded(this);
+      return;
+    }
+    await _reconnectLocked(reason, deadline);
   }
 
   bool _mayAutoReconnect() {
@@ -284,8 +421,9 @@ class FlipperSession {
   // device-info cache and every queued request that never started
   // transmitting; fails only commands whose firmware-side state died with the
   // link. Exactly one connect attempt — on failure the session ends with the
-  // original fault reason.
-  Future<void> _reconnectLocked(Object reason) async {
+  // original fault reason. [deadline] is counted from the fault, and has the
+  // settle below in it.
+  Future<void> _reconnectLocked(Object reason, LinkDeadline deadline) async {
     Log.info(
       '[FlipperClient] link lost: $reason; reconnecting to ${device.name}',
     );
@@ -323,7 +461,7 @@ class FlipperSession {
     if (settleGen != _sessionGen) return;
 
     try {
-      await establishLocked();
+      await establishLocked(deadline: deadline);
     } catch (error) {
       Log.error('[FlipperClient] reconnect failed: $error');
       await teardownLocked(reason);
