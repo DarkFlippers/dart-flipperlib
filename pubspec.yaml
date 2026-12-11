@@ -50,11 +50,19 @@ dependencies:
   # Flipper rebooting does - from freezing the app window; and 3.2.0 itself
   # opens with "Fix Windows compilation", which is why the floor is not 3.1.2.
   #
+  # And 3.4.0 for one more: it reads a Windows scan result's connectability
+  # through a queried interface, where every release before it dereferenced
+  # a null one and killed the process during a scan (qUnleashed #445). It
+  # also stops `disconnect` queueing behind the device's pending commands -
+  # with `QueueType.global` that could be a five-minute pairing read - and
+  # cancels the ones still waiting with `operationCancelled` instead; every
+  # call here that can be queued already has a listener for that rejection.
+  #
   # What 3.0.0 broke and where it is absorbed: the two callback signatures in
   # `transport/ble/ops.dart`, the `QueueType` default in
   # `transport/ble/ble.dart`, and lower-case device ids in
   # [canonicalBleDeviceId] (`model/device_id.dart`).
-  universal_ble: ^3.2.0
+  universal_ble: ^3.4.0
   usb_serial: ^0.5.2
 
 dev_dependencies:
