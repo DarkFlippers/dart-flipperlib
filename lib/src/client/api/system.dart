@@ -102,19 +102,6 @@ extension FlipperSystemApi on FlipperClient {
     );
   }
 
-  Future<FlipperRpcBatch<UpdateResponse>> updateStatus({
-    Duration timeout = const Duration(seconds: 8),
-    FlipperRequestPriority priority = FlipperRequestPriority.background,
-  }) {
-    return callRpc(
-      Main(systemUpdateRequest: UpdateRequest()),
-      (frame) =>
-          frame.hasSystemUpdateResponse() ? frame.systemUpdateResponse : null,
-      timeout: timeout,
-      priority: priority,
-    );
-  }
-
   Future<List<Main>> factoryReset(
     FactoryResetRequest request, {
     Duration timeout = const Duration(seconds: 8),

@@ -37,6 +37,8 @@ class RebootRequest_RebootMode extends $pb.ProtobufEnum {
   const RebootRequest_RebootMode._(super.value, super.name);
 }
 
+/// The firmware sends its UpdatePrepareResult (lib/update_util/update_operation.h)
+/// as this code without translating it, so the two must keep the same values.
 class UpdateResponse_UpdateResultCode extends $pb.ProtobufEnum {
   static const UpdateResponse_UpdateResultCode OK =
       UpdateResponse_UpdateResultCode._(0, _omitEnumNames ? '' : 'OK');
@@ -58,17 +60,20 @@ class UpdateResponse_UpdateResultCode extends $pb.ProtobufEnum {
   static const UpdateResponse_UpdateResultCode ManifestPointerError =
       UpdateResponse_UpdateResultCode._(
           6, _omitEnumNames ? '' : 'ManifestPointerError');
+  static const UpdateResponse_UpdateResultCode ManifestPointerCheckError =
+      UpdateResponse_UpdateResultCode._(
+          7, _omitEnumNames ? '' : 'ManifestPointerCheckError');
   static const UpdateResponse_UpdateResultCode TargetMismatch =
       UpdateResponse_UpdateResultCode._(
-          7, _omitEnumNames ? '' : 'TargetMismatch');
+          8, _omitEnumNames ? '' : 'TargetMismatch');
   static const UpdateResponse_UpdateResultCode OutdatedManifestVersion =
       UpdateResponse_UpdateResultCode._(
-          8, _omitEnumNames ? '' : 'OutdatedManifestVersion');
+          9, _omitEnumNames ? '' : 'OutdatedManifestVersion');
   static const UpdateResponse_UpdateResultCode IntFull =
-      UpdateResponse_UpdateResultCode._(9, _omitEnumNames ? '' : 'IntFull');
+      UpdateResponse_UpdateResultCode._(10, _omitEnumNames ? '' : 'IntFull');
   static const UpdateResponse_UpdateResultCode UnspecifiedError =
       UpdateResponse_UpdateResultCode._(
-          10, _omitEnumNames ? '' : 'UnspecifiedError');
+          11, _omitEnumNames ? '' : 'UnspecifiedError');
 
   static const $core.List<UpdateResponse_UpdateResultCode> values =
       <UpdateResponse_UpdateResultCode>[
@@ -79,6 +84,7 @@ class UpdateResponse_UpdateResultCode extends $pb.ProtobufEnum {
     StageMissing,
     StageIntegrityError,
     ManifestPointerError,
+    ManifestPointerCheckError,
     TargetMismatch,
     OutdatedManifestVersion,
     IntFull,
@@ -86,7 +92,7 @@ class UpdateResponse_UpdateResultCode extends $pb.ProtobufEnum {
   ];
 
   static final $core.List<UpdateResponse_UpdateResultCode?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 10);
+      $pb.ProtobufEnum.$_initByValueList(values, 11);
   static UpdateResponse_UpdateResultCode? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
