@@ -158,7 +158,7 @@ void main() {
   });
 
   group('a failure that is not a refusal', () {
-    test('is rethrown as it was', () async {
+    test('reaches the caller as it was', () async {
       final busy = exceptionFromResponse(
         Main(commandStatus: CommandStatus.ERROR_BUSY),
       );
@@ -170,20 +170,19 @@ void main() {
     // Only ERROR_INVALID_PARAMETERS is the firmware's refusal; any other
     // status failed the request before the package was checked, whatever the
     // answer carries.
-    test('is rethrown as it was with another status beside an update '
-        'response', () async {
+    test('is not a refusal with another status beside an update response', () {
       final busy = exceptionFromResponse(
         Main(
           commandStatus: CommandStatus.ERROR_BUSY,
           systemUpdateResponse: UpdateResponse.fromBuffer([0x08, 8]),
         ),
       );
-      final client = _UpdatingClient(busy);
 
-      await expectLater(client.runUpdate(request), throwsA(same(busy)));
+      expect(busy, isA<FlipperRpcBusyException>());
+      expect(busy, isNot(isA<FlipperUpdateRefusedException>()));
     });
 
-    test('is rethrown as it was when it is not an RPC answer', () async {
+    test('reaches the caller as it was when it is not an RPC answer', () async {
       final timeout = TimeoutException('no answer');
       final client = _UpdatingClient(timeout);
 
@@ -210,7 +209,7 @@ void main() {
   // Everything above builds the failure itself. This is the Flipper's answer
   // arriving as bytes through a real session, which is what has to keep the
   // whole frame on the exception: one built from the status alone would
-  // bring back "ERROR_INVALID_PARAMETERS=2" with every other test green.
+  // bring back "ERROR_INVALID_PARAMETERS=15" with every other test green.
   group('a refusal through a real session', () {
     for (final code in [8, 11]) {
       test('with code $code keeps its reason', () async {

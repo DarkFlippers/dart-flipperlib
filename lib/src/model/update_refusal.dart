@@ -16,8 +16,8 @@ import 'exceptions.dart';
 ///
 /// A firmware built before that change numbers them the proto's way, so from
 /// 7 on each of its codes reads here as the reason before the one it meant.
-/// Unleashed and upstream `dev` both number them this way as of December
-/// 2026, and neither returns 1 or 11 from `update_operation_prepare`: those
+/// Unleashed and upstream `dev` both number them as this enum does, as of
+/// December 2026, and neither returns 1 or 11 from `update_operation_prepare`: those
 /// two are here because the firmware's enum defines them.
 enum FlipperUpdateRefusal {
   /// 1: the manifest's name or location is not one the updater accepts.
@@ -90,7 +90,8 @@ final class FlipperUpdateRefusedException
     : assert(response.hasSystemUpdateResponse(), 'not an update answer'),
       code = _wireCode(response.systemUpdateResponse);
 
-  /// The number the firmware sent, kept as sent, for a report to quote.
+  /// The number the firmware sent, kept as sent, for a report to quote; 0
+  /// when the answer carried none, which reads as [FlipperUpdateRefusal.unspecified].
   final int code;
 
   FlipperUpdateRefusal get reason => FlipperUpdateRefusal.fromCode(code);
