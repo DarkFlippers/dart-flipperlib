@@ -245,22 +245,23 @@ const UpdateResponse_UpdateResultCode$json = {
     {'1': 'StageMissing', '2': 4},
     {'1': 'StageIntegrityError', '2': 5},
     {'1': 'ManifestPointerError', '2': 6},
-    {'1': 'TargetMismatch', '2': 7},
-    {'1': 'OutdatedManifestVersion', '2': 8},
-    {'1': 'IntFull', '2': 9},
-    {'1': 'UnspecifiedError', '2': 10},
+    {'1': 'ManifestPointerCheckError', '2': 7},
+    {'1': 'TargetMismatch', '2': 8},
+    {'1': 'OutdatedManifestVersion', '2': 9},
+    {'1': 'IntFull', '2': 10},
+    {'1': 'UnspecifiedError', '2': 11},
   ],
 };
 
 /// Descriptor for `UpdateResponse`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List updateResponseDescriptor = $convert.base64Decode(
     'Cg5VcGRhdGVSZXNwb25zZRI+CgRjb2RlGAEgASgOMiouUEJfU3lzdGVtLlVwZGF0ZVJlc3Bvbn'
-    'NlLlVwZGF0ZVJlc3VsdENvZGVSBGNvZGUi/QEKEFVwZGF0ZVJlc3VsdENvZGUSBgoCT0sQABIX'
+    'NlLlVwZGF0ZVJlc3VsdENvZGVSBGNvZGUinAIKEFVwZGF0ZVJlc3VsdENvZGUSBgoCT0sQABIX'
     'ChNNYW5pZmVzdFBhdGhJbnZhbGlkEAESGgoWTWFuaWZlc3RGb2xkZXJOb3RGb3VuZBACEhMKD0'
     '1hbmlmZXN0SW52YWxpZBADEhAKDFN0YWdlTWlzc2luZxAEEhcKE1N0YWdlSW50ZWdyaXR5RXJy'
-    'b3IQBRIYChRNYW5pZmVzdFBvaW50ZXJFcnJvchAGEhIKDlRhcmdldE1pc21hdGNoEAcSGwoXT3'
-    'V0ZGF0ZWRNYW5pZmVzdFZlcnNpb24QCBILCgdJbnRGdWxsEAkSFAoQVW5zcGVjaWZpZWRFcnJv'
-    'chAK');
+    'b3IQBRIYChRNYW5pZmVzdFBvaW50ZXJFcnJvchAGEh0KGU1hbmlmZXN0UG9pbnRlckNoZWNrRX'
+    'Jyb3IQBxISCg5UYXJnZXRNaXNtYXRjaBAIEhsKF091dGRhdGVkTWFuaWZlc3RWZXJzaW9uEAkS'
+    'CwoHSW50RnVsbBAKEhQKEFVuc3BlY2lmaWVkRXJyb3IQCw==');
 
 @$core.Deprecated('Use powerInfoRequestDescriptor instead')
 const PowerInfoRequest$json = {
