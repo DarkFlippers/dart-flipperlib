@@ -596,6 +596,7 @@ class FlipperSession {
       FlipperClient.cliPrompt,
       timeout: const Duration(seconds: 5),
       trigger: transport.nudgeCli,
+      afterTrigger: true,
     );
     Log.info(
       promptSeen != null
@@ -736,6 +737,7 @@ class FlipperSession {
       FlipperClient.cliPrompt,
       timeout: const Duration(seconds: 5),
       trigger: transport.nudgeCli,
+      afterTrigger: true,
     );
     if (seen == null) {
       throw TimeoutException('CLI prompt timeout');
@@ -752,18 +754,26 @@ class FlipperSession {
   // marker-1 carry-over chars), so cost stays O(chunk) per event instead of
   // re-scanning the whole accumulated text — large CLI outputs used to make
   // this quadratic.
+  //
+  // With [afterTrigger], text that arrives before [trigger] is done does not
+  // count. For the nudge, which restarts the shell: the prompt the old shell
+  // printed is no answer, and a write sent on the strength of it lands while
+  // there is no shell to read it.
   Future<String?> _waitForTextMarker(
     String marker, {
     required Duration timeout,
     Future<void> Function()? trigger,
+    bool afterTrigger = false,
   }) async {
+    assert(trigger != null || !afterTrigger, 'afterTrigger needs a trigger');
     final matched = Completer<String?>();
     final chunks = StringBuffer();
     final carry = marker.length - 1;
     var window = '';
+    var armed = !afterTrigger;
 
     final sub = textCtrl.stream.listen((chunk) {
-      if (matched.isCompleted) return;
+      if (matched.isCompleted || !armed) return;
       chunks.write(chunk);
       window = window + chunk;
       if (window.contains(marker)) {
@@ -780,9 +790,11 @@ class FlipperSession {
 
     if (trigger != null) {
       unawaited(
-        trigger().catchError((Object error) {
-          Log.error('[CLI] trigger write failed: $error');
-        }),
+        trigger()
+            .catchError((Object error) {
+              Log.error('[CLI] trigger write failed: $error');
+            })
+            .whenComplete(() => armed = true),
       );
     }
 

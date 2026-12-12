@@ -128,8 +128,15 @@ abstract class SerialUsbTransportBase extends Transport {
     if (!isActive) {
       throw StateError(transportClosedMessage);
     }
-    _commandPort.send(const DesktopUsbDtrPulse());
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // The Flipper ends its shell when DTR drops and starts another when it
+    // rises; a byte that lands in between it never reads, and from then on it
+    // takes nothing more over this USB link until a replug. The DTR changes
+    // go to the port in line with the writes, so the Enter cannot overtake
+    // the rise.
+    _commandPort.send(const DesktopUsbSetDtr(false));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    _commandPort.send(const DesktopUsbSetDtr(true));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
     await writeAscii('\r');
   }
 

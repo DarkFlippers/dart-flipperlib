@@ -16,8 +16,11 @@ class DesktopUsbWriteRequest {
   const DesktopUsbWriteRequest(this.bytes, this.seq);
 }
 
-class DesktopUsbDtrPulse {
-  const DesktopUsbDtrPulse();
+/// Sets DTR. A message of its own, in line with the writes, so a write sent
+/// after it goes out after it.
+class DesktopUsbSetDtr {
+  final bool on;
+  const DesktopUsbSetDtr(this.on);
 }
 
 class DesktopUsbShutdown {
@@ -175,19 +178,11 @@ void desktopUsbIsolateEntry(DesktopUsbIsolateConfig config) {
       } catch (e) {
         config.eventPort.send(DesktopUsbWriteAck(message.seq, e.toString()));
       }
-    } else if (message is DesktopUsbDtrPulse) {
+    } else if (message is DesktopUsbSetDtr) {
       try {
         final c = port.config;
-        c.dtr = 0;
+        c.dtr = message.on ? SerialPortDtr.on : SerialPortDtr.off;
         port.config = c;
-        Future<void>.delayed(const Duration(milliseconds: 100), () {
-          if (shuttingDown) return;
-          try {
-            final c2 = port.config;
-            c2.dtr = 1;
-            port.config = c2;
-          } catch (_) {}
-        });
       } catch (_) {}
     } else if (message is DesktopUsbShutdown) {
       shutdown();
