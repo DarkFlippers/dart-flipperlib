@@ -155,7 +155,7 @@ extension FlipperSystemApi on FlipperClient {
   }
 
   /// Has the Flipper stage the package at [request]'s manifest, then reboots
-  /// it into the updater.
+  /// it into the updater and lets the link go.
   ///
   /// Throws [FlipperUpdateRefusedException] when the Flipper checks the
   /// package and will not stage it, and then asks for no reboot.

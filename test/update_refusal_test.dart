@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flipperlib/flipperlib.dart';
+import 'package:flipperlib/src/session/protocol.dart';
+import 'package:flipperlib/src/session/session.dart';
+import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:protobuf/protobuf.dart' show CodedBufferReader;
 
 /// The answer a Flipper sends when it refuses an update with [code], encoded
 /// and decoded the way a real one arrives: a code the proto does not list then
@@ -14,7 +19,7 @@ Main refusedUpdate(int code) => Main.fromBuffer(
 );
 
 /// Answers the update request with [updateFails], or accepts it, and records
-/// what else it is asked.
+/// every request.
 class _UpdatingClient extends FlipperClient {
   _UpdatingClient([this.updateFails]);
 
@@ -62,7 +67,8 @@ void main() {
 
   group('a refused update', () {
     // The firmware's own `UpdatePrepareResult`, in order. The proto's names
-    // agree up to 6 and are one reason behind from 7 on.
+    // agree up to 6; from 7 on, the proto's name for a number is the
+    // firmware's reason for the number above it.
     const firmware = {
       1: FlipperUpdateRefusal.manifestPathInvalid,
       2: FlipperUpdateRefusal.manifestNotFound,
@@ -120,10 +126,12 @@ void main() {
       expect(refusal.code, 42);
     });
 
+    // The type runUpdate threw for a refusal before, so a catch written for
+    // that still matches.
     test('is still the RPC failure it was', () async {
       final refusal = await refusalFor(8);
 
-      expect(refusal, isA<FlipperRpcException>());
+      expect(refusal, isA<FlipperRpcInvalidParametersException>());
       expect(refusal.status, CommandStatus.ERROR_INVALID_PARAMETERS);
     });
 
@@ -135,7 +143,8 @@ void main() {
     });
 
     // Rebooting into the updater with nothing staged restarts the Flipper for
-    // no reason and drops the link the caller needs to report the refusal on.
+    // nothing, and `reboot` then disconnects: the user is left off a Flipper
+    // still on its old firmware.
     test('asks for no reboot, and leaves the link up', () async {
       final client = _UpdatingClient(exceptionFromResponse(refusedUpdate(8)));
 
@@ -153,6 +162,22 @@ void main() {
     test('is rethrown as it was', () async {
       final busy = exceptionFromResponse(
         Main(commandStatus: CommandStatus.ERROR_BUSY),
+      );
+      final client = _UpdatingClient(busy);
+
+      await expectLater(client.runUpdate(request), throwsA(same(busy)));
+    });
+
+    // Only ERROR_INVALID_PARAMETERS is the firmware's refusal; any other
+    // status failed the request before the package was checked, whatever the
+    // answer carries.
+    test('is rethrown as it was with another status beside an update '
+        'response', () async {
+      final busy = exceptionFromResponse(
+        Main(
+          commandStatus: CommandStatus.ERROR_BUSY,
+          systemUpdateResponse: UpdateResponse.fromBuffer([0x08, 8]),
+        ),
       );
       final client = _UpdatingClient(busy);
 
@@ -182,4 +207,77 @@ void main() {
     );
     expect(client.disconnected, isTrue);
   });
+
+  // Everything above builds the failure itself. This is the Flipper's answer
+  // arriving as bytes through a real session, which is what has to keep the
+  // whole frame on the exception: one built from the status alone would
+  // bring back "ERROR_INVALID_PARAMETERS=2" with every other test green.
+  group('a refusal through a real session', () {
+    for (final code in [8, 11]) {
+      test('with code $code keeps its reason', () async {
+        final link = _RefusingLink(code);
+        final session = FlipperSession(_SessionClient(link), _device);
+        await session.establishLocked();
+        addTearDown(() => session.teardownLocked('test over'));
+
+        await expectLater(
+          session.callRpcFrames(Main(systemUpdateRequest: request)),
+          throwsA(
+            isA<FlipperRpcException>().having(
+              (e) => FlipperUpdateRefusedException.from(e)?.code,
+              'the code the refusal carries',
+              code,
+            ),
+          ),
+        );
+      });
+    }
+  });
 }
+
+class _SessionClient extends FlipperClient {
+  _SessionClient(this._link);
+
+  final Transport _link;
+
+  @override
+  Future<Transport> openTransport(FlipperDevice device) async => _link;
+}
+
+/// Up, in RPC mode, and answers an update request the way a Flipper that
+/// refuses it with [code] does.
+class _RefusingLink extends Transport {
+  _RefusingLink(this.code);
+
+  final int code;
+
+  @override
+  bool get supportsCli => false;
+
+  @override
+  FlipperMode get initialMode => FlipperMode.rpc;
+
+  @override
+  Future<void> open() async {}
+
+  @override
+  Future<void> rawWrite(Uint8List bytes) async {
+    final sent = Main.fromBuffer(CodedBufferReader(bytes).readBytes());
+    if (!sent.hasSystemUpdateRequest()) return;
+    final answer = refusedUpdate(code)..commandId = sent.commandId;
+    scheduleMicrotask(() => addBytes(RpcProtocol.encode(answer)));
+  }
+
+  @override
+  Future<void> nudgeCli() async {}
+
+  @override
+  Future<void> doClose() async {}
+}
+
+final _device = FlipperDevice(
+  id: 'usb:1',
+  name: 'Flipper Test',
+  link: FlipperLink.usb,
+  source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+);

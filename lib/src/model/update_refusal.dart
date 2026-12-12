@@ -7,13 +7,18 @@ import 'exceptions.dart';
 /// the two disagree from 7 on. The firmware does not translate its reason
 /// into the proto enum, it casts its own `UpdatePrepareResult` to it
 /// (`rpc_system.c`), and since flipperzero-firmware#2875 (July 2023) that C
-/// enum has two pointer errors where the proto has one. So every number from
-/// 7 on means the reason the proto names one number below it, and the
-/// firmware's last reason, 11, is not in the proto at all - the generated
-/// decoder files it under the message's unknown fields and reads `code` as OK.
+/// enum has two pointer errors where the proto has one. So from 7 on, the
+/// proto's name for a number is the firmware's reason for the number above
+/// it: 8 is a target mismatch on the Flipper and OutdatedManifestVersion in
+/// the proto. The firmware's last reason, 11, is not in the proto at all; the
+/// generated decoder files it under the message's unknown fields and reads
+/// `code` as OK.
 ///
-/// A firmware built before that change numbers them the proto's way, and from
-/// 7 on reads one reason early here. Every firmware since uses this table.
+/// A firmware built before that change numbers them the proto's way, so from
+/// 7 on each of its codes reads here as the reason before the one it meant.
+/// Unleashed and upstream `dev` both number them this way as of December
+/// 2026, and neither returns 1 or 11 from `update_operation_prepare`: those
+/// two are here because the firmware's enum defines them.
 enum FlipperUpdateRefusal {
   /// 1: the manifest's name or location is not one the updater accepts.
   manifestPathInvalid,
@@ -74,15 +79,23 @@ enum FlipperUpdateRefusal {
 /// `ERROR_INVALID_PARAMETERS` and puts the reason in `UpdateResponse.code`.
 /// Thrown as the plain status, the refusal said only "invalid parameters" and
 /// the reason went nowhere. qUnleashed#617.
-final class FlipperUpdateRefusedException extends FlipperRpcException {
+///
+/// Still a [FlipperRpcInvalidParametersException], the type `runUpdate` threw
+/// for a refusal before, so a catch written for that keeps matching.
+final class FlipperUpdateRefusedException
+    extends FlipperRpcInvalidParametersException {
   FlipperUpdateRefusedException._(super.response, this.code)
     : reason = FlipperUpdateRefusal.fromCode(code);
 
-  /// The refusal [e] carries, or null when [e] is not an answer to an update
-  /// request.
+  /// The refusal [e] carries, or null when [e] is not one: another request's
+  /// failure, or an update request failed with another status, such as
+  /// ERROR_BUSY, before the package was checked.
   static FlipperUpdateRefusedException? from(FlipperRpcException e) {
     final response = e.response;
-    if (!response.hasSystemUpdateResponse()) return null;
+    if (e is! FlipperRpcInvalidParametersException ||
+        !response.hasSystemUpdateResponse()) {
+      return null;
+    }
     return FlipperUpdateRefusedException._(
       response,
       _wireCode(response.systemUpdateResponse),
