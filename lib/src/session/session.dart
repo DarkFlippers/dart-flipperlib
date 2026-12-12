@@ -592,16 +592,10 @@ class FlipperSession {
       return;
     }
 
-    final promptSeen = await _waitForTextMarker(
-      FlipperClient.cliPrompt,
-      timeout: const Duration(seconds: 5),
-      trigger: transport.nudgeCli,
-    );
-    Log.info(
-      promptSeen != null
-          ? '[RPC] CLI prompt detected'
-          : '[RPC] CLI prompt not seen within 5s, continuing',
-    );
+    final promptSeen = await _newShellPrompt(transport);
+    promptSeen != null
+        ? Log.info('[RPC] CLI prompt detected')
+        : Log.warn('[RPC] CLI prompt not seen within 5s, continuing');
     // Five seconds have passed. A reconnect during them swaps the session's
     // transport, and carrying on would write start_rpc_session to the one we
     // captured - now detached - and then declare RPC mode on a session whose
@@ -613,11 +607,16 @@ class FlipperSession {
       timeout: const Duration(seconds: 2),
       trigger: () => transport.writeAscii(FlipperClient.startRpcSession),
     );
-    Log.info(
-      echoed != null
-          ? '[RPC] start_rpc_session echo received'
-          : '[RPC] start_rpc_session echo not seen, may already be in RPC mode',
-    );
+    if (echoed != null) {
+      Log.info('[RPC] start_rpc_session echo received');
+    } else if (promptSeen != null) {
+      // A shell answered the nudge, so it should have echoed this too.
+      Log.warn('[RPC] start_rpc_session echo not seen after a CLI prompt');
+    } else {
+      Log.info(
+        '[RPC] start_rpc_session echo not seen, may already be in RPC mode',
+      );
+    }
 
     // Let trailing CLI bytes drain before treating the stream as protobuf.
     await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -731,39 +730,51 @@ class FlipperSession {
   Future<void> ensureCliPromptLocked() => _ensureCliPrompt();
 
   Future<void> _ensureCliPrompt() async {
-    final transport = _requireTransport();
-    final seen = await _waitForTextMarker(
-      FlipperClient.cliPrompt,
-      timeout: const Duration(seconds: 5),
-      trigger: transport.nudgeCli,
-    );
+    final seen = await _newShellPrompt(_requireTransport());
     if (seen == null) {
       throw TimeoutException('CLI prompt timeout');
     }
   }
 
+  /// Nudges the CLI, which restarts the shell over USB, and waits for the
+  /// prompt of the shell that answers it; null when none came.
+  Future<String?> _newShellPrompt(Transport transport) => _waitForTextMarker(
+    FlipperClient.cliPromptLine,
+    timeout: const Duration(seconds: 5),
+    trigger: transport.nudgeCli,
+    afterTrigger: true,
+  );
+
   // Listens on the session's text stream until [marker] appears in the
-  // accumulated text or [timeout] elapses. Returns the full accumulated text
-  // on match, null on timeout — a timeout is a result, not an exception.
-  // [trigger] runs after the listener is attached; its write errors surface as
-  // a non-match.
+  // accumulated text or [timeout] elapses. Returns the text accumulated
+  // (since [trigger] finished, with [afterTrigger]) on match, null on
+  // timeout — a timeout is a result, not an exception. [trigger] runs after
+  // the listener is attached; its errors end the wait at once, a non-match.
   //
   // The marker is searched in a rolling tail window (last chunk plus
   // marker-1 carry-over chars), so cost stays O(chunk) per event instead of
   // re-scanning the whole accumulated text — large CLI outputs used to make
   // this quadratic.
+  //
+  // With [afterTrigger], text that arrives before [trigger] is done does not
+  // count. For the nudge, which restarts the shell: the prompt the old shell
+  // printed is no answer, and a write sent on the strength of it lands while
+  // there is no shell to read it.
   Future<String?> _waitForTextMarker(
     String marker, {
     required Duration timeout,
     Future<void> Function()? trigger,
+    bool afterTrigger = false,
   }) async {
+    assert(trigger != null || !afterTrigger, 'afterTrigger needs a trigger');
     final matched = Completer<String?>();
     final chunks = StringBuffer();
     final carry = marker.length - 1;
     var window = '';
+    var armed = !afterTrigger;
 
     final sub = textCtrl.stream.listen((chunk) {
-      if (matched.isCompleted) return;
+      if (matched.isCompleted || !armed) return;
       chunks.write(chunk);
       window = window + chunk;
       if (window.contains(marker)) {
@@ -780,9 +791,15 @@ class FlipperSession {
 
     if (trigger != null) {
       unawaited(
-        trigger().catchError((Object error) {
-          Log.error('[CLI] trigger write failed: $error');
-        }),
+        trigger()
+            .catchError((Object error) {
+              Log.error(
+                '[CLI] trigger for "${_escaped(marker)}" failed: $error',
+              );
+              // No answer is coming to a write that did not go.
+              if (!matched.isCompleted) matched.complete(null);
+            })
+            .whenComplete(() => armed = true),
       );
     }
 
@@ -791,6 +808,9 @@ class FlipperSession {
     await sub.cancel();
     return result;
   }
+
+  static String _escaped(String text) =>
+      text.replaceAll('\r', r'\r').replaceAll('\n', r'\n');
 
   // ── RPC senders ────────────────────────────────────────────────────────────
 
