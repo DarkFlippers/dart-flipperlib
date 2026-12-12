@@ -112,14 +112,22 @@ abstract class SerialUsbTransportBase extends Transport {
   }
 
   @override
-  Future<void> rawWrite(Uint8List bytes) {
+  Future<void> rawWrite(Uint8List bytes) =>
+      _sendAcked((seq) => DesktopUsbWriteRequest(bytes, seq));
+
+  Future<void> _setDtr(bool on) =>
+      _sendAcked((seq) => DesktopUsbSetDtr(on, seq));
+
+  /// Sends the command [build] makes for a sequence number, done once the
+  /// isolate acknowledges it.
+  Future<void> _sendAcked(Object Function(int seq) build) {
     if (!isActive) {
       return Future.error(StateError(transportClosedMessage));
     }
     final seq = _writeSeq++;
     final completer = Completer<void>();
     _inFlight[seq] = completer;
-    _commandPort.send(DesktopUsbWriteRequest(bytes, seq));
+    _commandPort.send(build(seq));
     return completer.future;
   }
 
@@ -129,13 +137,14 @@ abstract class SerialUsbTransportBase extends Transport {
       throw StateError(transportClosedMessage);
     }
     // The Flipper ends its shell when DTR drops and starts another when it
-    // rises; a byte that lands in between it never reads, and from then on it
-    // takes nothing more over this USB link until a replug. The DTR changes
-    // go to the port in line with the writes, so the Enter cannot overtake
-    // the rise.
-    _commandPort.send(const DesktopUsbSetDtr(false));
+    // rises. A byte that lands in between has no shell to read it: older
+    // firmware, OFW too, then takes nothing more over this USB link until a
+    // replug, and fixed firmware drops it. The pause after the rise lets the
+    // Flipper attach the new shell before the Enter. Each change is awaited
+    // as done, so a port still busy with a write cannot run them together.
+    await _setDtr(false);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    _commandPort.send(const DesktopUsbSetDtr(true));
+    await _setDtr(true);
     await Future<void>.delayed(const Duration(milliseconds: 100));
     await writeAscii('\r');
   }

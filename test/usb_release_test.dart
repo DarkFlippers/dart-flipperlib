@@ -148,6 +148,58 @@ void main() {
     });
   });
 
+  group('a CLI nudge', () {
+    String command(Object? message) => switch (message) {
+      DesktopUsbSetDtr(:final on) => 'DTR ${on ? 'on' : 'off'}',
+      DesktopUsbWriteRequest(:final bytes) => 'write $bytes',
+      _ => '$message',
+    };
+    int seqOf(Object? message) => switch (message) {
+      DesktopUsbSetDtr(:final seq) => seq,
+      DesktopUsbWriteRequest(:final seq) => seq,
+      _ => throw StateError('no seq in $message'),
+    };
+
+    test('drops DTR, raises it, then sends the Enter, each once the one '
+        'before was done', () async {
+      final parts = build();
+      addTearDown(parts.events.close);
+      await parts.transport.open();
+      final messages = parts.commands.messages;
+
+      final nudging = parts.transport.nudgeCli();
+      for (var i = 0; i < 3; i++) {
+        while (messages.length <= i) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        // A port still busy: nothing more goes until this one is done.
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(messages, hasLength(i + 1));
+        parts.events.add(DesktopUsbWriteAck(seqOf(messages[i]), null));
+      }
+      await nudging;
+
+      expect(messages.map(command), ['DTR off', 'DTR on', 'write [13]']);
+    });
+
+    test('fails when DTR will not change', () async {
+      final parts = build();
+      addTearDown(parts.events.close);
+      await parts.transport.open();
+
+      final nudging = parts.transport.nudgeCli();
+      await pumpEventQueue();
+      final drop = parts.commands.messages.single;
+      parts.events.add(DesktopUsbWriteAck(seqOf(drop), 'DTR off: gone'));
+
+      await expectLater(nudging, throwsA(isA<StateError>()));
+      expect(
+        parts.commands.messages.whereType<DesktopUsbWriteRequest>(),
+        isEmpty,
+      );
+    });
+  });
+
   group('a USB transport closed in order', () {
     test('also tells the isolate to shut the port down', () async {
       final parts = build();

@@ -182,6 +182,11 @@ class FlipperClient {
   static const String bleRxUuid = flipperBleRxUuid;
   static const String bleTxUuid = flipperBleTxUuid;
   static const String cliPrompt = '\r\n\r\n>: ';
+
+  /// Ends both the banner's prompt ([cliPrompt], with a blank line before it)
+  /// and the bare one an empty Enter gets, so whichever comes after a CLI
+  /// nudge answers it.
+  static const String cliPromptLine = '\r\n>: ';
   static const String startRpcSession = 'start_rpc_session\r';
   static const int maxRxParseErrorStreak = 3;
   static const Duration quickDropWindow = Duration(seconds: 30);

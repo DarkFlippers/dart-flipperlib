@@ -1,3 +1,11 @@
+// What counts as the CLI prompt while the nudge restarts the shell.
+//
+// Over USB the nudge drops DTR, which ends the Flipper's shell, and raises it
+// again, which starts another. The prompt the old shell printed is often
+// still on its way in as DTR drops. Taken for the answer, it sent
+// `start_rpc_session` while there was no shell: firmware before the fix
+// leaves a byte that comes then unread, and its USB link takes nothing more
+// until a replug - every write timed out and the client reconnected in a loop.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -7,14 +15,6 @@ import 'package:flipperlib/src/session/session.dart';
 import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// What counts as the CLI prompt while the nudge restarts the shell.
-///
-/// Over USB the nudge drops DTR, which ends the Flipper's shell, and raises it
-/// again, which starts another. The prompt the old shell printed is often
-/// still on its way in as DTR drops. Taken for the answer, it sent
-/// `start_rpc_session` while there was no shell: the firmware leaves a byte
-/// that comes then unread, and its USB link takes nothing more until a
-/// replug - every write timed out and the client reconnected in a loop.
 class _Client extends FlipperClient {
   _Client(this._link);
 
@@ -36,6 +36,9 @@ class _ShellLink extends Transport {
   /// Writes sent before it was.
   final early = <String>[];
 
+  /// The nudge throws, as over a port that went.
+  var nudgeFails = false;
+
   @override
   bool get supportsCli => true;
 
@@ -52,7 +55,7 @@ class _ShellLink extends Transport {
     // The shell answers once the bytes have crossed, not within the write:
     // an empty line with a prompt alone, no blank line before it.
     if (text == '\r') {
-      Timer.run(() => addBytes(ascii.encode('\r\n>: ')));
+      Timer.run(() => addBytes(ascii.encode(FlipperClient.cliPromptLine)));
     } else if (text == FlipperClient.startRpcSession) {
       rpcStarted.complete();
       Timer.run(() => addBytes(ascii.encode('start_rpc_session\r\n')));
@@ -61,6 +64,7 @@ class _ShellLink extends Transport {
 
   @override
   Future<void> nudgeCli() async {
+    if (nudgeFails) throw StateError('port gone');
     // DTR down: the shell it ends has its banner and prompt in flight.
     addBytes(ascii.encode('Welcome${FlipperClient.cliPrompt}'));
     await gate.future;
@@ -121,5 +125,21 @@ void main() {
 
     link.gate.complete();
     await checking.timeout(const Duration(seconds: 1));
+  });
+
+  test('a nudge that fails ends the prompt check at once', () async {
+    final link = _ShellLink()..nudgeFails = true;
+    final session = await _session(link);
+
+    await expectLater(
+      session.ensureCliPromptLocked().timeout(const Duration(seconds: 1)),
+      throwsA(
+        isA<TimeoutException>().having(
+          (e) => e.message,
+          'message',
+          'CLI prompt timeout',
+        ),
+      ),
+    );
   });
 }
