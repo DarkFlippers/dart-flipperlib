@@ -4,6 +4,8 @@ import '../../../protobuf.dart';
 import '../../common/log.dart';
 import '../../model/device.dart';
 import '../../model/enums.dart';
+import '../../model/exceptions.dart';
+import '../../model/update_refusal.dart';
 import '../client.dart';
 
 extension FlipperSystemApi on FlipperClient {
@@ -152,8 +154,19 @@ extension FlipperSystemApi on FlipperClient {
     await disconnect();
   }
 
+  /// Has the Flipper stage the package at [request]'s manifest, then reboots
+  /// it into the updater.
+  ///
+  /// Throws [FlipperUpdateRefusedException] when the Flipper checks the
+  /// package and will not stage it, and then asks for no reboot.
   Future<void> runUpdate(UpdateRequest request) async {
-    await update(request);
+    try {
+      await update(request);
+    } on FlipperRpcException catch (e, st) {
+      final refusal = FlipperUpdateRefusedException.from(e);
+      if (refusal == null) rethrow;
+      Error.throwWithStackTrace(refusal, st);
+    }
     await reboot(RebootRequest(mode: RebootRequest_RebootMode.UPDATE));
   }
 
