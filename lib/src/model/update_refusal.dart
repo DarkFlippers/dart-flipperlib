@@ -3,22 +3,17 @@ import 'exceptions.dart';
 
 /// Why a Flipper would not stage an update, as the firmware means it.
 ///
-/// Read a code with [fromCode], never through `UpdateResponse_UpdateResultCode`:
-/// the two disagree from 7 on. The firmware does not translate its reason
-/// into the proto enum, it casts its own `UpdatePrepareResult` to it
-/// (`rpc_system.c`), and since flipperzero-firmware#2875 (July 2023) that C
-/// enum has two pointer errors where the proto has one. So from 7 on, the
-/// proto's name for a number is the firmware's reason for the number above
-/// it: 8 is a target mismatch on the Flipper and OutdatedManifestVersion in
-/// the proto. The firmware's last reason, 11, is not in the proto at all; the
-/// generated decoder files it under the message's unknown fields and reads
-/// `code` as OK.
+/// The firmware does not translate its reason into the proto enum, it casts
+/// its own `UpdatePrepareResult` to it (`rpc_system.c`), so the numbers are
+/// the firmware's; `UpdateResponse_UpdateResultCode` agrees with them since
+/// DarkFlippers/flipperzero-protobuf#2.
 ///
-/// A firmware built before that change numbers them the proto's way, so from
-/// 7 on each of its codes reads here as the reason before the one it meant.
+/// A firmware built before July 2023 had one pointer error where there are
+/// now two, so from 7 on each of its codes reads here as the reason before
+/// the one it meant.
 /// Unleashed and upstream `dev` both number them as this enum does, as of
-/// December 2026, and neither returns 1 or 11 from `update_operation_prepare`: those
-/// two are here because the firmware's enum defines them.
+/// December 2026, and neither returns 1 or 11 from `update_operation_prepare`:
+/// those two are here because the firmware's enum defines them.
 enum FlipperUpdateRefusal {
   /// 1: the manifest's name or location is not one the updater accepts.
   manifestPathInvalid,
@@ -101,8 +96,9 @@ final class FlipperUpdateRefusedException
       'FlipperUpdateRefusedException(${reason.name}, code $code)';
 }
 
-/// The code as it was on the wire, including one the generated enum does not
-/// list and so kept among the unknown fields instead of in `code`.
+/// The code as it was on the wire, including one newer than this library's
+/// proto, which the generated decoder keeps among the unknown fields and
+/// reads `code` as OK.
 int _wireCode(UpdateResponse response) {
   if (response.hasCode()) return response.code.value;
   final unknown = response.unknownFields.getField(1)?.varints;

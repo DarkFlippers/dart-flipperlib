@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'plain_link.dart';
 
 /// The answer a Flipper sends when it refuses an update with [code]. The
-/// update response is decoded from bytes, so a code the proto does not list
+/// update response is decoded from bytes, so a code newer than the proto
 /// takes the path it does on a device, into the unknown fields.
 Main refusedUpdate(int code) => Main(
   commandStatus: CommandStatus.ERROR_INVALID_PARAMETERS,
@@ -65,24 +65,56 @@ void main() {
   final request = UpdateRequest(updateManifest: '/ext/update/f7/update.fuf');
 
   group('a refused update', () {
-    // The firmware's own `UpdatePrepareResult`, in order. The proto's names
-    // agree up to 6; from 7 on, the proto's name for a number is the
-    // firmware's reason for the number above it.
+    // The firmware's own `UpdatePrepareResult`, in order, and the proto's name
+    // for each number.
     const firmware = {
-      1: FlipperUpdateRefusal.manifestPathInvalid,
-      2: FlipperUpdateRefusal.manifestNotFound,
-      3: FlipperUpdateRefusal.manifestInvalid,
-      4: FlipperUpdateRefusal.stageMissing,
-      5: FlipperUpdateRefusal.stageCorrupted,
-      6: FlipperUpdateRefusal.pointerNotWritten,
-      7: FlipperUpdateRefusal.pointerMismatch,
-      8: FlipperUpdateRefusal.targetMismatch,
-      9: FlipperUpdateRefusal.manifestOutdated,
-      10: FlipperUpdateRefusal.internalStorageFull,
-      11: FlipperUpdateRefusal.unspecified,
+      1: (
+        FlipperUpdateRefusal.manifestPathInvalid,
+        UpdateResponse_UpdateResultCode.ManifestPathInvalid,
+      ),
+      2: (
+        FlipperUpdateRefusal.manifestNotFound,
+        UpdateResponse_UpdateResultCode.ManifestFolderNotFound,
+      ),
+      3: (
+        FlipperUpdateRefusal.manifestInvalid,
+        UpdateResponse_UpdateResultCode.ManifestInvalid,
+      ),
+      4: (
+        FlipperUpdateRefusal.stageMissing,
+        UpdateResponse_UpdateResultCode.StageMissing,
+      ),
+      5: (
+        FlipperUpdateRefusal.stageCorrupted,
+        UpdateResponse_UpdateResultCode.StageIntegrityError,
+      ),
+      6: (
+        FlipperUpdateRefusal.pointerNotWritten,
+        UpdateResponse_UpdateResultCode.ManifestPointerError,
+      ),
+      7: (
+        FlipperUpdateRefusal.pointerMismatch,
+        UpdateResponse_UpdateResultCode.ManifestPointerCheckError,
+      ),
+      8: (
+        FlipperUpdateRefusal.targetMismatch,
+        UpdateResponse_UpdateResultCode.TargetMismatch,
+      ),
+      9: (
+        FlipperUpdateRefusal.manifestOutdated,
+        UpdateResponse_UpdateResultCode.OutdatedManifestVersion,
+      ),
+      10: (
+        FlipperUpdateRefusal.internalStorageFull,
+        UpdateResponse_UpdateResultCode.IntFull,
+      ),
+      11: (
+        FlipperUpdateRefusal.unspecified,
+        UpdateResponse_UpdateResultCode.UnspecifiedError,
+      ),
     };
 
-    for (final MapEntry(key: code, value: reason) in firmware.entries) {
+    for (final MapEntry(key: code, value: (reason, _)) in firmware.entries) {
       test('with code $code reads as ${reason.name}', () async {
         final refusal = await refusalFor(code);
 
@@ -91,34 +123,22 @@ void main() {
       });
     }
 
-    // The case the whole table exists for: read through the proto's names,
-    // 8 is OutdatedManifestVersion, and the user is told to find a newer
-    // build for a Flipper the build was never for.
-    test(
-      'with code 8 is a target mismatch, whatever the proto calls 8',
-      () async {
-        expect(
-          UpdateResponse_UpdateResultCode.valueOf(8),
-          UpdateResponse_UpdateResultCode.OutdatedManifestVersion,
-          reason: 'the proto still names 8 this way, or the table is moot',
-        );
-
-        expect(
-          (await refusalFor(8)).reason,
-          FlipperUpdateRefusal.targetMismatch,
-        );
-      },
-    );
-
-    // 11 is past the end of the generated enum, so `code` decodes as OK and
-    // the number is only among the unknown fields.
-    test('keeps a code the proto does not list', () async {
-      expect(refusedUpdate(11).systemUpdateResponse.hasCode(), isFalse);
-
-      expect((await refusalFor(11)).code, 11);
+    // Regenerated from a proto one behind again, 8 - a build for another
+    // Flipper - would read as OutdatedManifestVersion to anything reading
+    // `code` by name.
+    test('the proto numbers every reason as the firmware does', () {
+      for (final MapEntry(key: code, value: (_, proto)) in firmware.entries) {
+        expect(proto.value, code, reason: proto.name);
+      }
     });
 
     test('takes a code nobody knows as unspecified, and keeps it', () async {
+      expect(
+        refusedUpdate(42).systemUpdateResponse.hasCode(),
+        isFalse,
+        reason: 'the proto lists 42, so the unknown fields go untested',
+      );
+
       final refusal = await refusalFor(42);
 
       expect(refusal.reason, FlipperUpdateRefusal.unspecified);
@@ -211,7 +231,7 @@ void main() {
   // whole frame on the exception: one built from the status alone would
   // bring back "ERROR_INVALID_PARAMETERS=15" with every other test green.
   group('a refusal through a real session', () {
-    for (final code in [8, 11]) {
+    for (final code in [8, 42]) {
       test('with code $code keeps its reason', () async {
         final link = _RefusingLink(code);
         final session = FlipperSession(_SessionClient(link), _device);
