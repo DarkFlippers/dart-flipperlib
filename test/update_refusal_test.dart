@@ -6,16 +6,15 @@ import 'package:flipperlib/src/session/protocol.dart';
 import 'package:flipperlib/src/session/session.dart';
 import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:protobuf/protobuf.dart' show CodedBufferReader;
 
-/// The answer a Flipper sends when it refuses an update with [code], encoded
-/// and decoded the way a real one arrives: a code the proto does not list then
-/// takes the same path it does on a device, into the unknown fields.
-Main refusedUpdate(int code) => Main.fromBuffer(
-  Main(
-    commandStatus: CommandStatus.ERROR_INVALID_PARAMETERS,
-    systemUpdateResponse: UpdateResponse.fromBuffer([0x08, code]),
-  ).writeToBuffer(),
+import 'plain_link.dart';
+
+/// The answer a Flipper sends when it refuses an update with [code]. The
+/// update response is decoded from bytes, so a code the proto does not list
+/// takes the path it does on a device, into the unknown fields.
+Main refusedUpdate(int code) => Main(
+  commandStatus: CommandStatus.ERROR_INVALID_PARAMETERS,
+  systemUpdateResponse: UpdateResponse.fromBuffer([0x08, code]),
 );
 
 /// Answers the update request with [updateFails], or accepts it, and records
@@ -223,9 +222,9 @@ void main() {
         await expectLater(
           session.callRpcFrames(Main(systemUpdateRequest: request)),
           throwsA(
-            isA<FlipperRpcException>().having(
-              (e) => FlipperUpdateRefusedException.from(e)?.code,
-              'the code the refusal carries',
+            isA<FlipperUpdateRefusedException>().having(
+              (e) => e.code,
+              'code',
               code,
             ),
           ),
@@ -246,33 +245,19 @@ class _SessionClient extends FlipperClient {
 
 /// Up, in RPC mode, and answers an update request the way a Flipper that
 /// refuses it with [code] does.
-class _RefusingLink extends Transport {
+class _RefusingLink extends PlainLink {
   _RefusingLink(this.code);
 
   final int code;
 
   @override
-  bool get supportsCli => false;
-
-  @override
-  FlipperMode get initialMode => FlipperMode.rpc;
-
-  @override
-  Future<void> open() async {}
-
-  @override
   Future<void> rawWrite(Uint8List bytes) async {
-    final sent = Main.fromBuffer(CodedBufferReader(bytes).readBytes());
-    if (!sent.hasSystemUpdateRequest()) return;
-    final answer = refusedUpdate(code)..commandId = sent.commandId;
-    scheduleMicrotask(() => addBytes(RpcProtocol.encode(answer)));
+    for (final sent in FrameBuffer().push(bytes).frames) {
+      if (!sent.hasSystemUpdateRequest()) continue;
+      final answer = refusedUpdate(code)..commandId = sent.commandId;
+      scheduleMicrotask(() => addBytes(RpcProtocol.encode(answer)));
+    }
   }
-
-  @override
-  Future<void> nudgeCli() async {}
-
-  @override
-  Future<void> doClose() async {}
 }
 
 final _device = FlipperDevice(

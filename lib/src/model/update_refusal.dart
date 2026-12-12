@@ -80,32 +80,20 @@ enum FlipperUpdateRefusal {
 /// Thrown as the plain status, the refusal said only "invalid parameters" and
 /// the reason went nowhere. qUnleashed#617.
 ///
-/// Still a [FlipperRpcInvalidParametersException], the type `runUpdate` threw
-/// for a refusal before, so a catch written for that keeps matching.
+/// Built by `exceptionFromResponse` for that status beside an update response,
+/// so whoever sent the request - `runUpdate`, `update`, a raw call - gets it.
+/// Still a [FlipperRpcInvalidParametersException], the type a refusal was
+/// before, so a catch written for that keeps matching.
 final class FlipperUpdateRefusedException
     extends FlipperRpcInvalidParametersException {
-  FlipperUpdateRefusedException._(super.response, this.code)
-    : reason = FlipperUpdateRefusal.fromCode(code);
-
-  /// The refusal [e] carries, or null when [e] is not one: another request's
-  /// failure, or an update request failed with another status, such as
-  /// ERROR_BUSY, before the package was checked.
-  static FlipperUpdateRefusedException? from(FlipperRpcException e) {
-    final response = e.response;
-    if (e is! FlipperRpcInvalidParametersException ||
-        !response.hasSystemUpdateResponse()) {
-      return null;
-    }
-    return FlipperUpdateRefusedException._(
-      response,
-      _wireCode(response.systemUpdateResponse),
-    );
-  }
+  FlipperUpdateRefusedException(super.response)
+    : assert(response.hasSystemUpdateResponse(), 'not an update answer'),
+      code = _wireCode(response.systemUpdateResponse);
 
   /// The number the firmware sent, kept as sent, for a report to quote.
   final int code;
 
-  final FlipperUpdateRefusal reason;
+  FlipperUpdateRefusal get reason => FlipperUpdateRefusal.fromCode(code);
 
   @override
   String toString() =>
