@@ -15,6 +15,11 @@ import 'link_deadline.dart';
 import 'protocol.dart';
 import 'queue.dart';
 
+// What the shell prints for an Enter on an empty line, which is what answers
+// the nudge: the new shell's banner is out before the nudge is done. Current
+// firmware puts no blank line before it, as [FlipperClient.cliPrompt] has.
+const _promptLine = '\r\n>: ';
+
 // One physical link to one device: transport, mode, request queue, RPC/CLI
 // state, reconnect policy and the device-info cache all live here. The
 // FlipperClient facade owns discovery and the session registry, pipes the
@@ -593,7 +598,7 @@ class FlipperSession {
     }
 
     final promptSeen = await _waitForTextMarker(
-      FlipperClient.cliPrompt,
+      _promptLine,
       timeout: const Duration(seconds: 5),
       trigger: transport.nudgeCli,
       afterTrigger: true,
@@ -734,7 +739,7 @@ class FlipperSession {
   Future<void> _ensureCliPrompt() async {
     final transport = _requireTransport();
     final seen = await _waitForTextMarker(
-      FlipperClient.cliPrompt,
+      _promptLine,
       timeout: const Duration(seconds: 5),
       trigger: transport.nudgeCli,
       afterTrigger: true,

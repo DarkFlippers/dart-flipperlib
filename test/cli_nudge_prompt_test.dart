@@ -49,9 +49,10 @@ class _ShellLink extends Transport {
   Future<void> rawWrite(Uint8List bytes) async {
     final text = ascii.decode(bytes);
     if (!nudged) early.add(text);
-    // The shell answers once the bytes have crossed, not within the write.
+    // The shell answers once the bytes have crossed, not within the write:
+    // an empty line with a prompt alone, no blank line before it.
     if (text == '\r') {
-      Timer.run(() => addBytes(ascii.encode(FlipperClient.cliPrompt)));
+      Timer.run(() => addBytes(ascii.encode('\r\n>: ')));
     } else if (text == FlipperClient.startRpcSession) {
       rpcStarted.complete();
       Timer.run(() => addBytes(ascii.encode('start_rpc_session\r\n')));
@@ -63,8 +64,10 @@ class _ShellLink extends Transport {
     // DTR down: the shell it ends has its banner and prompt in flight.
     addBytes(ascii.encode('Welcome${FlipperClient.cliPrompt}'));
     await gate.future;
-    // DTR up: a new shell, and an Enter for it to prompt on.
+    // DTR up: a new shell, whose banner is out before the Enter for it.
     nudged = true;
+    addBytes(ascii.encode('Welcome${FlipperClient.cliPrompt}'));
+    await Future<void>.delayed(Duration.zero);
     await writeAscii('\r');
   }
 
