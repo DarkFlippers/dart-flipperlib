@@ -11,6 +11,13 @@ Breaking:
 - `updateStatus()` is gone. The protocol has no update status request; it sent
   the stage request with no manifest, which the firmware cannot handle.
 
+Fixed:
+
+- USB on desktop: a switch to RPC no longer jams a Flipper whose firmware
+  leaves data that comes with no shell unread until a replug. The CLI nudge
+  sends nothing while DTR is low, takes only the new shell's prompt as the
+  answer, and fails when DTR will not change.
+
 ## 1.0.0
 
 - Declare Android, iOS, Linux, macOS and Windows as supported plugin platforms.
