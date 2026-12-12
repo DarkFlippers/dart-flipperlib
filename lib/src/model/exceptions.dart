@@ -1,4 +1,5 @@
 import '../proto/generated/flipper.pb.dart';
+import 'update_refusal.dart';
 
 class FlipperUnsupportedModeError extends StateError {
   FlipperUnsupportedModeError(super.message);
@@ -190,7 +191,9 @@ FlipperRpcException? exceptionFromResponse(Main response) {
     return FlipperRpcContinuousCommandInterruptedException(response);
   }
   if (status == CommandStatus.ERROR_INVALID_PARAMETERS) {
-    return FlipperRpcInvalidParametersException(response);
+    return response.hasSystemUpdateResponse()
+        ? FlipperUpdateRefusedException(response)
+        : FlipperRpcInvalidParametersException(response);
   }
   if (status == CommandStatus.ERROR_STORAGE_NOT_READY) {
     return FlipperRpcStorageNotReadyException(response);
