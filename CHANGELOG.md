@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Breaking:
+
+- `UpdateResponse_UpdateResultCode` numbers its values as the firmware sends
+  them: `ManifestPointerCheckError` is 7, and `TargetMismatch`,
+  `OutdatedManifestVersion`, `IntFull` and `UnspecifiedError` move to 8-11.
+  The proto had been one behind the firmware from 7 on since July 2023.
+- `updateStatus()` is gone. The protocol has no update status request; it sent
+  the stage request with no manifest, which the firmware cannot handle.
+
 ## 1.0.0
 
 - Declare Android, iOS, Linux, macOS and Windows as supported plugin platforms.
