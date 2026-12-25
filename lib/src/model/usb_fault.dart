@@ -78,7 +78,7 @@ class FlipperUsbFault {
       if (linkAge case final age?) 'link up ${age.inSeconds} s',
     ];
     final reason = detail == null ? '' : ': $detail';
-    return 'USB ${operation.name} failed (${facts.join(', ')})$reason';
+    return '${operation.name} failed (${facts.join(', ')})$reason';
   }
 }
 

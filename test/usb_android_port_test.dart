@@ -298,7 +298,7 @@ void main() {
         expect(fault.kind, FlipperUsbFaultKind.error);
         expect(fault.detail, contains('Error writing 64 bytes'));
         expect(fault.linkAge, isNull);
-        expect(kept(), [contains('USB ${operation.name} failed (error')]);
+        expect(kept(), [contains('[USB] ${operation.name} failed (error')]);
       });
     }
 
@@ -325,7 +325,7 @@ void main() {
       expect(fault.linkAge, isNotNull);
       expect(kept(), [
         allOf(
-          startsWith('[USB] USB write failed (error, usb_serial CdcAcm, 1024 '),
+          startsWith('[USB] write failed (error, usb_serial CdcAcm, 1024 '),
           endsWith('Error writing 64 bytes at offset 128'),
         ),
       ]);
