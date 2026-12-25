@@ -33,6 +33,11 @@ Fixed:
   leaves data that comes with no shell unread until a replug. The CLI nudge
   sends nothing while DTR is low, takes only the new shell's prompt as the
   answer, and fails when DTR will not change.
+- A firmware upload over USB no longer stops on Macs where a 0xFF from the
+  Flipper arrives twice: command ids that contain this byte are not used, so
+  the answers an upload waits for do not have it either.
+- An upload over USB that gets no answer to a pacing ping sends it once more
+  before it fails.
 
 ## 1.0.0
 
