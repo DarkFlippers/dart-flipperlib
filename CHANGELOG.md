@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Changed:
+
+- USB on Android uses `usb_serial` 0.6, which has other drivers. A write that
+  the Flipper does not take now ends the link instead of passing for sent, and
+  the port is closed after every fault, not only when the app disconnects.
+
 Breaking:
 
 - `UpdateResponse_UpdateResultCode` numbers its values as the firmware sends

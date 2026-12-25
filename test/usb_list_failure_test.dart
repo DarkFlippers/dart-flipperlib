@@ -60,7 +60,7 @@ void main() {
       expect(calls, ['listDevices']);
     });
 
-    // usb_serial 0.5.2's two failures to list: the engine's code for an
+    // usb_serial's two failures to list: the engine's code for an
     // exception the plugin did not catch, with the message Sentry recorded
     // for QUNLEASHED-41, and the plugin's own refusal.
     const failures = {'error': _npe, 'UsbSerialPortAdapter': _noList};

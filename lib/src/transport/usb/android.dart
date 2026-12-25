@@ -28,7 +28,7 @@ class AndroidUsbPlatform extends UsbPlatform {
     try {
       devices = await UsbSerial.listDevices();
     } on PlatformException catch (e) {
-      // usb_serial 0.5.2 reports both of its failures to list this way. The
+      // usb_serial reports both of its failures to list this way. The
       // one seen in the field (QUNLEASHED-41) is a device with no USB
       // service: the plugin caches `getSystemService(USB_SERVICE)` when it
       // attaches, that answered null, and `listDevices` dereferences it, so
@@ -145,13 +145,24 @@ class AndroidUsbTransport extends Transport {
     if (!opened) {
       throw StateError('Failed to open USB port');
     }
-    await port.setPortParameters(
-      230400,
-      UsbPort.DATABITS_8,
-      UsbPort.STOPBITS_1,
-      UsbPort.PARITY_NONE,
-    );
-    return AndroidUsbTransport._(port);
+    final transport = AndroidUsbTransport._(port);
+    try {
+      await port.setPortParameters(
+        230400,
+        UsbPort.DATABITS_8,
+        UsbPort.STOPBITS_1,
+        UsbPort.PARITY_NONE,
+      );
+      // The Flipper runs its shell while DTR is up, and usb_serial leaves the
+      // line to us since 0.6.0.
+      await port.setDTR(true);
+    } catch (_) {
+      // Open, and nobody holds it yet: left so, the next attempt would find
+      // the port taken.
+      await transport._release();
+      rethrow;
+    }
+    return transport;
   }
 
   @override
@@ -182,18 +193,30 @@ class AndroidUsbTransport extends Transport {
     if (!isActive) {
       throw StateError(transportClosedMessage);
     }
+    final FlipperTransportError error;
     try {
-      // The plugin offers no write timeout of its own; a hung native write
-      // would block the TX worker forever and with it every queued request.
+      // The plugin gives up on its own after 2 s and twice the time the bytes
+      // take at the port's baud rate. This one is for a call it never answers,
+      // which would block the TX worker forever and with it every queued
+      // request.
       await _port.write(bytes).timeout(const Duration(seconds: 10));
+      return;
     } on TimeoutException {
-      final error = FlipperTransportError(
+      error = FlipperTransportError(
         'Android USB write timed out (${bytes.length} bytes); '
         'port presumed dead',
       );
-      onTransportFault(error);
-      throw error;
+    } on PlatformException catch (e) {
+      // The Flipper took nothing for that long, or is gone. Some of the bytes
+      // may be with it already, so whatever followed on this link would be
+      // read as the rest of them.
+      error = FlipperTransportError(
+        'Android USB write failed (${bytes.length} bytes): ${e.message}',
+      );
     }
+    // A close of ours fails the write it interrupts, and is no fault.
+    if (isActive) onTransportFault(error);
+    throw error;
   }
 
   @override
@@ -208,10 +231,33 @@ class AndroidUsbTransport extends Transport {
     await writeAscii('\r');
   }
 
+  // After a fault close() returns early, so doClose() is never reached and
+  // nothing else would give the port back: a write can fail with the Flipper
+  // still plugged in, and the reconnect needs the port.
   @override
-  Future<void> doClose() async {
+  void onFaultExtra(Object error) => unawaited(_release());
+
+  @override
+  Future<void> doClose() => _release();
+
+  bool _released = false;
+
+  /// Closes the port. Never throws, and does it once: a fault during a close
+  /// asks for it a second time.
+  Future<void> _release() async {
+    if (_released) return;
+    _released = true;
     await _inputSub?.cancel();
     _inputSub = null;
+    try {
+      // Ends the Flipper's shell, or its RPC session, which would otherwise
+      // run until the cable is out: since 0.6.0 usb_serial leaves DTR as it is
+      // when it closes.
+      await _port.setDTR(false);
+    } catch (e) {
+      // What a Flipper that is gone answers, so not an error.
+      Log.debug('[FlipperClient] Android USB DTR not lowered: $e');
+    }
     try {
       await _port.close();
     } catch (e) {

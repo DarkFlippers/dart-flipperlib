@@ -63,7 +63,7 @@ dependencies:
   # `transport/ble/ble.dart`, and lower-case device ids in
   # [canonicalBleDeviceId] (`model/device_id.dart`).
   universal_ble: ^3.4.0
-  usb_serial: ^0.5.2
+  usb_serial: ^0.6.0
 
 dev_dependencies:
   # Already resolved through flutter_test; declared because the deadline
