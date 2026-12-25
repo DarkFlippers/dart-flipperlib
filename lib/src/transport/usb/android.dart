@@ -164,20 +164,44 @@ Duration usbUnplugSettle = const Duration(seconds: 1);
 String _sentence(Object error) =>
     error is PlatformException ? error.message ?? error.code : '$error';
 
-/// Reports [fault], unless [device] is gone.
+/// Reports [fault], unless it is only [device] being unplugged.
 ///
 /// A cable that is pulled out fails whatever was going on, and usb_serial
-/// reports it no differently from a fault. The device list tells the two apart:
-/// a device keeps its id until it is unplugged, and a Flipper that restarts gets
-/// a new one. The list alone would miss a cable that is back within the wait,
-/// because some phones number their devices from the start again once the port
-/// is empty, so Android's word that the device went counts too.
+/// reports it no differently from a fault. It fails it at once, though: a call
+/// that ran out of its time had the cable in, and is a fault wherever the
+/// Flipper is by now, because a frozen one is what people unplug.
 ///
 /// Never throws, and nothing waits for it.
 Future<void> _reportUnlessUnplugged(
   UsbDevice device,
   FlipperUsbFault fault,
 ) async {
+  final ranOut =
+      fault.kind == FlipperUsbFaultKind.timeout ||
+      fault.kind == FlipperUsbFaultKind.unanswered;
+  if (!ranOut) {
+    try {
+      if (await _goesAway(device)) {
+        Log.info('[USB] the Flipper is gone; $fault');
+        return;
+      }
+    } catch (e) {
+      Log.warn('[USB] $fault; whether the cable is out is not known: $e');
+      return;
+    }
+  }
+  Log.error('[USB] $fault');
+  flipperUsbFaultSink?.call(fault);
+}
+
+/// Whether [device] is unplugged by the end of [usbUnplugSettle].
+///
+/// A device keeps its id until it is unplugged, and a Flipper that restarts gets
+/// a new one, so the device list tells. The list alone would miss a cable that
+/// is back within the wait, because some phones number their devices from the
+/// start again once the port is empty, so Android's word that the device went
+/// counts too.
+Future<bool> _goesAway(UsbDevice device) async {
   bool isSame(UsbDevice? other) => other?.deviceId == device.deviceId;
 
   var gone = false;
@@ -188,19 +212,12 @@ Future<void> _reportUnlessUnplugged(
   });
   try {
     await Future<void>.delayed(usbUnplugSettle);
-    gone = gone || !(await UsbSerial.listDevices()).any(isSame);
-  } catch (e) {
-    Log.warn('[USB] $fault; whether the cable is out is not known: $e');
-    return;
+    // Read before `gone`, which the event may still set while this waits.
+    final listed = (await UsbSerial.listDevices()).any(isSame);
+    return gone || !listed;
   } finally {
     unawaited(events?.cancel());
   }
-  if (gone) {
-    Log.info('[USB] the Flipper is gone; $fault');
-    return;
-  }
-  Log.error('[USB] $fault');
-  flipperUsbFaultSink?.call(fault);
 }
 
 class AndroidUsbTransport extends Transport {
@@ -250,7 +267,7 @@ class AndroidUsbTransport extends Transport {
         throw FlipperUsbGoneError(usbDevice.deviceName);
       }
       if (sentence == _pluginPermissionDenied) rethrow;
-      // The two above, where usb_serial answered without an error.
+      // The two thrown in the `try`, where usb_serial answered without an error.
       final refused = e is StateError;
       unawaited(
         _reportUnlessUnplugged(

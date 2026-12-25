@@ -297,7 +297,8 @@ FlipperConnectErrorKind classifyConnectError(Object error) {
   // considered and is not worth a consumer's exhaustive switch plus a new
   // translated string to say the same thing. Read by type, ahead of the
   // `timeout` needles further down that would have called this a range
-  // problem.
+  // problem. A Flipper that is gone gets the same sentence; no needle matches
+  // its words, so the type only says so outright.
   if (error is FlipperUsbOpenUnansweredError || error is FlipperUsbGoneError) {
     return FlipperConnectErrorKind.unknown;
   }

@@ -41,7 +41,7 @@ enum FlipperUsbFaultKind {
   ended,
 }
 
-/// One failure of a USB link whose cable is still in.
+/// One failure of a USB link that is not the cable being pulled out.
 ///
 /// Made to be sent off the device: it holds sizes and times, and never the
 /// bytes themselves, nor a name or a serial. [detail] is the driver's text as it
@@ -97,9 +97,10 @@ typedef FlipperUsbFaultSink = void Function(FlipperUsbFault fault);
 
 /// Where a USB failure goes besides the log, or null for nowhere.
 ///
-/// Called by the Android transport only, about a second after the failure, once
-/// the device list shows that the cable is still in. Not called when it is out,
-/// nor when the list cannot be read.
+/// Called by the Android transport only: at once for a call that ran out of its
+/// time, which a pulled cable never does, and otherwise about a second after the
+/// failure, once the device list shows that the cable is still in. Not called
+/// when it is out, nor when the list cannot be read.
 ///
 /// One per isolate, like `Log.sink`: whoever reads it comes and goes with a
 /// switch, while links are open.

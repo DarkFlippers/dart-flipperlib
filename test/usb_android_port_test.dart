@@ -291,6 +291,12 @@ void main() {
         if (level.index >= FlipperLogLevel.warning.index) line,
     ];
 
+    void detach(int id) => eventSink.success({
+      'event': UsbEvent.ACTION_USB_DETACHED,
+      'deviceName': '/dev/bus/usb/001/00$id',
+      'deviceId': id,
+    });
+
     Future<void> through(Future<void> Function() body) async {
       await body();
       await reportsMade();
@@ -393,6 +399,7 @@ void main() {
           endsWith('Error writing 64 bytes at offset 128'),
         ),
       ]);
+      expect(lines.last.$1, FlipperLogLevel.error);
     });
 
     Never Function() failsAfter(Duration time) => () {
@@ -408,6 +415,32 @@ void main() {
 
       expect(faults.single.kind, FlipperUsbFaultKind.timeout);
       expect(faults.single.elapsed, greaterThan(quick));
+    });
+
+    // Pulling the cable fails a write at once, so this one had it in.
+    test('when a Flipper that froze is unplugged right after', () async {
+      usbWriteLimit = quick;
+      answers['write'] = () {
+        sleep(quick * 2);
+        attached = [];
+        return driverError();
+      };
+
+      await through(failedWrite);
+
+      expect(faults.single.kind, FlipperUsbFaultKind.timeout);
+    });
+
+    test('when something else is unplugged meanwhile', () async {
+      answers['write'] = driverError;
+
+      await through(() async {
+        await failedWrite();
+        await pumpEventQueue();
+        detach(3);
+      });
+
+      expect(faults, hasLength(1));
     });
 
     // An open has no limit: it may have waited for the user.
@@ -433,17 +466,23 @@ void main() {
       expect(controlLimit, const Duration(seconds: 5));
     });
 
-    test('when a write is never answered', () {
-      answers['write'] = () => Completer<Object?>().future;
+    test(
+      'when a write is never answered, even if the cable is out by then',
+      () {
+        answers['write'] = () {
+          attached = [];
+          return Completer<Object?>().future;
+        };
 
-      fakeAsync((async) {
-        unawaited(failedWrite());
-        async.elapse(const Duration(seconds: 11));
-      });
+        fakeAsync((async) {
+          unawaited(failedWrite());
+          async.elapse(const Duration(seconds: 11));
+        });
 
-      expect(faults.single.operation, FlipperUsbOperation.write);
-      expect(faults.single.kind, FlipperUsbFaultKind.unanswered);
-    });
+        expect(faults.single.operation, FlipperUsbOperation.write);
+        expect(faults.single.kind, FlipperUsbFaultKind.unanswered);
+      },
+    );
 
     test('when the CLI nudge cannot change DTR', () async {
       await through(() async {
@@ -458,6 +497,34 @@ void main() {
       expect(faults.single.operation, FlipperUsbOperation.dtr);
       expect(faults.single.kind, FlipperUsbFaultKind.error);
     });
+
+    for (final (what, step, operation, end) in [
+      (
+        'the CLI nudge',
+        'DTR up',
+        FlipperUsbOperation.dtr,
+        (Transport t) => expectLater(t.nudgeCli(), throwsA(anything)),
+      ),
+      (
+        'our own close',
+        'DTR down',
+        FlipperUsbOperation.close,
+        (Transport t) => t.close(),
+      ),
+    ]) {
+      test('as a timeout when $what ran out of its time', () async {
+        usbControlLimit = quick;
+
+        await through(() async {
+          final transport = await connect();
+          answers[step] = failsAfter(quick * 2);
+          await end(transport);
+        });
+
+        expect(faults.single.operation, operation);
+        expect(faults.single.kind, FlipperUsbFaultKind.timeout);
+      });
+    }
 
     test('when the link ends with the cable in', () async {
       await through(() async {
@@ -569,13 +636,13 @@ void main() {
       test('for one that is back in with the same id', () async {
         await through(() async {
           await connect();
+          // While the list is being read, which is as late as it can come.
+          answers['listDevices'] = () async {
+            detach(2);
+            await pumpEventQueue();
+            return null;
+          };
           inputSink.endOfStream();
-          await pumpEventQueue();
-          eventSink.success({
-            'event': UsbEvent.ACTION_USB_DETACHED,
-            'deviceName': '/dev/bus/usb/001/002',
-            'deviceId': 2,
-          });
         });
 
         expect(kept(), isEmpty);
