@@ -82,6 +82,9 @@ const _permissionDenied = 'USB permission denied or port unavailable';
 /// the gate below could not.
 const _pluginPermissionDenied = 'Failed to acquire permissions.';
 
+/// usb_serial's sentence for a device that is not in the device list.
+const _pluginDeviceGone = 'No such device';
+
 /// Gets USB permission for [device] before usb_serial opens it.
 ///
 /// usb_serial asks on its own, but it finishes only on the reply to its own
@@ -133,12 +136,20 @@ Future<void> _ensurePermission(UsbDevice device) async {
 }
 
 /// usb_serial picks the driver itself and does not say which. For a Flipper it
-/// is always this one: no other in its table has the Flipper's ids.
+/// is always this one: no driver lists the Flipper's ids, and this is the only
+/// one picked by the interfaces a device has.
 const _driver = 'usb_serial CdcAcm';
 
-/// How long usb_serial gives a write at the least, so a write that failed
-/// after it ran out of time. The error does not say.
+/// The least time usb_serial gives a write.
 const _writeLimit = Duration(seconds: 2);
+
+/// The time it gives a change of DTR or of the port's settings.
+const _controlLimit = Duration(seconds: 5);
+
+/// How a call failed that took [elapsed] and had [limit]. The error is the same
+/// for one that ran out of time as for any other, so the time it took decides.
+FlipperUsbFaultKind _kindAfter(Duration elapsed, Duration limit) =>
+    elapsed < limit ? FlipperUsbFaultKind.error : FlipperUsbFaultKind.timeout;
 
 /// How long after a failure the device list is read. Android takes a device
 /// off it a moment after the transfers to that device begin to fail.
@@ -152,24 +163,34 @@ String _sentence(Object error) =>
 ///
 /// A cable that is pulled out fails whatever was going on, and usb_serial
 /// reports it no differently from a fault. The device list tells the two apart:
-/// a device keeps its id until it is unplugged. A Flipper that restarts gets a
-/// new one too, and is not reported either.
+/// a device keeps its id until it is unplugged, and a Flipper that restarts gets
+/// a new one. The list alone would miss a cable that is back within the wait,
+/// because some phones number their devices from the start again once the port
+/// is empty, so Android's word that the device went counts too.
 ///
 /// Never throws, and nothing waits for it.
 Future<void> _reportUnlessUnplugged(
   UsbDevice device,
   FlipperUsbFault fault,
 ) async {
-  final bool attached;
+  bool isSame(UsbDevice? other) => other?.deviceId == device.deviceId;
+
+  var gone = false;
+  final events = UsbSerial.usbEventStream?.listen((event) {
+    if (event.event == UsbEvent.ACTION_USB_DETACHED && isSame(event.device)) {
+      gone = true;
+    }
+  });
   try {
     await Future<void>.delayed(usbUnplugSettle);
-    final devices = await UsbSerial.listDevices();
-    attached = devices.any((other) => other.deviceId == device.deviceId);
+    gone = gone || !(await UsbSerial.listDevices()).any(isSame);
   } catch (e) {
     Log.warn('[USB] $fault; whether the cable is out is not known: $e');
     return;
+  } finally {
+    unawaited(events?.cancel());
   }
-  if (!attached) {
+  if (gone) {
     Log.info('[USB] the Flipper is gone; $fault');
     return;
   }
@@ -204,6 +225,7 @@ class AndroidUsbTransport extends Transport {
       }
       transport = AndroidUsbTransport._(usbDevice, port);
       operation = FlipperUsbOperation.configure;
+      took.reset();
       await port.setPortParameters(
         230400,
         UsbPort.DATABITS_8,
@@ -213,22 +235,33 @@ class AndroidUsbTransport extends Transport {
       // The Flipper runs its shell while DTR is up, and usb_serial leaves the
       // line to us since 0.6.0.
       operation = FlipperUsbOperation.dtr;
+      took.reset();
       await port.setDTR(true);
       return transport;
     } catch (e) {
-      final detail = _sentence(e);
-      if (detail != _pluginPermissionDenied) {
+      final elapsed = took.elapsed;
+      final sentence = _sentence(e);
+      if (sentence == _pluginDeviceGone) {
+        throw FlipperUsbGoneError(usbDevice.deviceName);
+      }
+      if (sentence != _pluginPermissionDenied) {
+        // The two above, where usb_serial answered without an error.
+        final refused = e is StateError;
         unawaited(
           _reportUnlessUnplugged(
             usbDevice,
             FlipperUsbFault(
               operation: operation,
-              kind: e is StateError
+              kind: refused
                   ? FlipperUsbFaultKind.refused
-                  : FlipperUsbFaultKind.error,
+                  // An open has no limit to run out of: it may have waited for
+                  // the user to answer usb_serial's own permission request.
+                  : operation == FlipperUsbOperation.open
+                  ? FlipperUsbFaultKind.error
+                  : _kindAfter(elapsed, _controlLimit),
               driver: _driver,
-              elapsed: took.elapsed,
-              detail: detail,
+              elapsed: elapsed,
+              detail: refused ? null : sentence,
             ),
           ),
         );
@@ -310,7 +343,7 @@ class AndroidUsbTransport extends Transport {
 
   /// Not an error yet: [_reportUnlessUnplugged] says whether it was one.
   @override
-  void logFault(Object reason) => Log.info('[Transport] fault: $reason');
+  void logFault(String line) => Log.info(line);
 
   @override
   Future<void> rawWrite(Uint8List bytes) async {
@@ -322,7 +355,7 @@ class AndroidUsbTransport extends Transport {
     String? detail;
     final took = Stopwatch()..start();
     try {
-      // The plugin gives up on its own after 2 s and twice the time the bytes
+      // The plugin gives up on its own after 2 s plus twice the time the bytes
       // take at the port's baud rate. This one is for a call it never answers,
       // which would block the TX worker forever and with it every queued
       // request.
@@ -334,14 +367,12 @@ class AndroidUsbTransport extends Transport {
         'Android USB write timed out (${bytes.length} bytes); '
         'port presumed dead',
       );
-    } on PlatformException catch (e) {
-      // The Flipper did not take it all in that time, or is gone. Some of the
-      // bytes may be with it already, so whatever followed on this link would
-      // be read as the rest of them.
-      kind = took.elapsed < _writeLimit
-          ? FlipperUsbFaultKind.error
-          : FlipperUsbFaultKind.timeout;
-      detail = e.message;
+    } catch (e) {
+      // The Flipper did not take it all in that time, or the transfer failed,
+      // or the Flipper is gone. Some of the bytes may be with it already, so
+      // whatever followed on this link would be read as the rest of them.
+      kind = _kindAfter(took.elapsed, _writeLimit);
+      detail = _sentence(e);
       error = FlipperTransportError(
         'Android USB write failed (${bytes.length} bytes): $detail',
       );
@@ -366,19 +397,21 @@ class AndroidUsbTransport extends Transport {
     try {
       await _port.setDTR(false);
       await Future<void>.delayed(const Duration(milliseconds: 80));
+      took.reset();
       await _port.setDTR(true);
-    } on PlatformException catch (e) {
+    } catch (e) {
       // Maybe no shell at the other end now, and then nothing sent from here
       // would be answered.
+      final detail = _sentence(e);
       final error = FlipperTransportError(
-        'Android USB DTR change failed: ${e.message}',
+        'Android USB DTR change failed: $detail',
       );
       _fail(
         error,
         FlipperUsbOperation.dtr,
-        FlipperUsbFaultKind.error,
+        _kindAfter(took.elapsed, _controlLimit),
         took.elapsed,
-        detail: e.message,
+        detail: detail,
       );
       throw error;
     }
@@ -400,8 +433,8 @@ class AndroidUsbTransport extends Transport {
   /// Closes the port, once. Never throws.
   ///
   /// [orderly] is a close of a link that worked until now, where a DTR that
-  /// will not go down is a failure of its own. After a fault it is the same
-  /// one again.
+  /// will not go down is a failure of its own. After a fault it belongs to that
+  /// fault, which is reported already.
   Future<void> _release({bool orderly = false}) async {
     if (_released) return;
     _released = true;
@@ -414,11 +447,11 @@ class AndroidUsbTransport extends Transport {
       // when it closes.
       await _port.setDTR(false);
     } catch (e) {
-      Log.debug('[FlipperClient] Android USB DTR not lowered: $e');
+      Log.info('[USB] DTR not lowered: $e');
       if (orderly) {
         _report(
-          FlipperUsbOperation.dtr,
-          FlipperUsbFaultKind.error,
+          FlipperUsbOperation.close,
+          _kindAfter(took.elapsed, _controlLimit),
           took.elapsed,
           detail: _sentence(e),
         );

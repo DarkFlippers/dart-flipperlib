@@ -80,6 +80,19 @@ class FlipperUsbOpenUnansweredError implements Exception {
       '${limit.inSeconds}s';
 }
 
+/// A USB open for a device that is not plugged in any more.
+///
+/// Typed because nothing is wrong then: the session says it as information and
+/// not as an error, which is how a reconnect after a pulled cable ends.
+class FlipperUsbGoneError implements Exception {
+  const FlipperUsbGoneError(this.device);
+
+  final String device;
+
+  @override
+  String toString() => '$device is not plugged in';
+}
+
 /// A connected device that presented no Flipper service, or one without the
 /// characteristics the RPC runs over.
 ///
@@ -285,7 +298,7 @@ FlipperConnectErrorKind classifyConnectError(Object error) {
   // translated string to say the same thing. Read by type, ahead of the
   // `timeout` needles further down that would have called this a range
   // problem.
-  if (error is FlipperUsbOpenUnansweredError) {
+  if (error is FlipperUsbOpenUnansweredError || error is FlipperUsbGoneError) {
     return FlipperConnectErrorKind.unknown;
   }
 

@@ -12,8 +12,10 @@ Added:
 
 - `flipperUsbFaultSink` is told what failed on a USB link on Android: the
   operation, how it failed, the driver and its sentence, the size of the write
-  and the times. A cable that was pulled out is not a failure, and only an info
-  line in the log.
+  and the times. A cable that was pulled out is not a failure: the log has only
+  info lines about it.
+- `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
+  plugged in any more.
 
 Breaking:
 

@@ -1,16 +1,38 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
-import 'package:flipperlib/src/common/log.dart';
-import 'package:flipperlib/src/model/discovered.dart';
-import 'package:flipperlib/src/model/usb_fault.dart';
+import 'package:flipperlib/flipperlib.dart';
+import 'package:flipperlib/src/session/session.dart';
 import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flipperlib/src/transport/usb/android.dart';
 import 'package:flipperlib/src/transport/usb/platform.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usb_serial/usb_serial.dart';
+
+/// The real client, with the Android transport on whatever runs the test.
+class _Client extends FlipperClient {
+  @override
+  Future<Transport> openTransport(FlipperDevice device) =>
+      const AndroidUsbPlatform().openTransport(
+        device.source as AndroidUsbDiscoveredDevice,
+      );
+}
+
+final _source = AndroidUsbDiscoveredDevice(
+  UsbDevice(
+    '/dev/bus/usb/001/002',
+    UsbPlatform.flipperVid,
+    UsbPlatform.flipperPid,
+    'Flipper',
+    null,
+    2,
+    null,
+    2,
+  ),
+);
 
 /// What the Android transport asks of an open port: DTR, writes that fail,
 /// giving the port back, and which failures are reported.
@@ -23,12 +45,14 @@ void main() {
   const serial = MethodChannel('usb_serial');
   const port = MethodChannel('usb_port_1');
   const input = EventChannel('usb_port_1/stream');
+  const events = EventChannel('usb_serial/usb_events');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   late List<String> calls;
   late Map<String, FutureOr<Object?> Function()> answers;
   late MockStreamHandlerEventSink inputSink;
+  late MockStreamHandlerEventSink eventSink;
   late List<int> attached;
 
   final settle = usbUnplugSettle;
@@ -66,6 +90,10 @@ void main() {
       input,
       MockStreamHandler.inline(onListen: (_, sink) => inputSink = sink),
     );
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(onListen: (_, sink) => eventSink = sink),
+    );
   });
 
   tearDown(() async {
@@ -76,6 +104,7 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
     }
     messenger.setMockStreamHandler(input, null);
+    messenger.setMockStreamHandler(events, null);
     flipperUsbFaultSink = null;
     Log.sink = null;
   });
@@ -85,20 +114,13 @@ void main() {
     message: 'write failed: Error writing 64 bytes at offset 128',
   );
 
-  Future<Transport> create() => const AndroidUsbPlatform().openTransport(
-    AndroidUsbDiscoveredDevice(
-      UsbDevice(
-        '/dev/bus/usb/001/002',
-        UsbPlatform.flipperVid,
-        UsbPlatform.flipperPid,
-        'Flipper',
-        null,
-        2,
-        null,
-        2,
-      ),
-    ),
+  Never notListed() => throw PlatformException(
+    code: 'UsbSerialPortAdapter',
+    message: 'No such device',
   );
+
+  Future<Transport> create() =>
+      const AndroidUsbPlatform().openTransport(_source);
 
   Future<Transport> connect() async {
     final transport = await create();
@@ -202,6 +224,14 @@ void main() {
 
     expect(transport.closeReason, isNull);
     expect(calls, ['write', 'DTR down', 'close']);
+  });
+
+  test('a nudge drops DTR, raises it, and then sends the Enter', () async {
+    final transport = await connect();
+
+    await transport.nudgeCli();
+
+    expect(calls, ['DTR down', 'DTR up', 'write']);
   });
 
   // Without a new shell nothing sent afterwards is answered.
@@ -309,6 +339,22 @@ void main() {
 
       expect(faults.single.operation, FlipperUsbOperation.open);
       expect(faults.single.kind, FlipperUsbFaultKind.refused);
+      expect(faults.single.detail, isNull);
+    });
+
+    test('with the time of the call that failed, not of all before', () async {
+      answers['open'] = () {
+        sleep(const Duration(milliseconds: 300));
+        return true;
+      };
+      answers['setPortParameters'] = gone;
+
+      await through(() => expectLater(create(), throwsA(anything)));
+
+      expect(
+        faults.single.elapsed,
+        lessThan(const Duration(milliseconds: 300)),
+      );
     });
 
     test('with the size of a write, and what the driver said of it', () async {
@@ -343,6 +389,23 @@ void main() {
       expect(faults.single.elapsed, greaterThan(const Duration(seconds: 1)));
     });
 
+    // The driver has five seconds for these, and an open has no limit.
+    for (final (step, kind) in [
+      ('open', FlipperUsbFaultKind.error),
+      ('setPortParameters', FlipperUsbFaultKind.timeout),
+    ]) {
+      test('as ${kind.name} when $step fails after five seconds', () async {
+        answers[step] = () {
+          sleep(const Duration(seconds: 5));
+          return gone();
+        };
+
+        await through(() => expectLater(create(), throwsA(anything)));
+
+        expect(faults.single.kind, kind);
+      });
+    }
+
     test('when a write is never answered', () {
       answers['write'] = () => Completer<Object?>().future;
 
@@ -366,6 +429,7 @@ void main() {
       });
 
       expect(faults.single.operation, FlipperUsbOperation.dtr);
+      expect(faults.single.kind, FlipperUsbFaultKind.error);
     });
 
     test('when the link ends with the cable in', () async {
@@ -379,6 +443,7 @@ void main() {
       expect(faults.single.detail, isNull);
     });
 
+    // usb_serial 0.6 only ever ends the stream; this is for one that says why.
     test('when reading fails, with what the driver said', () async {
       await through(() async {
         await connect();
@@ -397,7 +462,7 @@ void main() {
         await transport.close();
       });
 
-      expect(faults.single.operation, FlipperUsbOperation.dtr);
+      expect(faults.single.operation, FlipperUsbOperation.close);
       expect(calls, ['DTR down', 'close']);
     });
 
@@ -434,16 +499,21 @@ void main() {
         expect(lines.last.$2, startsWith('[USB] the Flipper is gone; '));
       });
 
-      // Android's list is behind the cable by a moment.
-      test('for one that leaves the device list later', () async {
-        await through(() async {
-          await connect();
-          inputSink.endOfStream();
-          await pumpEventQueue();
+      // Android's list is behind the cable by a moment. With the wait the app
+      // ships with, or one too short would pass.
+      test('for one that leaves the device list half a second later', () {
+        usbUnplugSettle = settle;
+        answers['write'] = gone;
+
+        fakeAsync((async) {
+          unawaited(failedWrite());
+          async.elapse(const Duration(milliseconds: 500));
           attached = [];
+          async.elapse(settle);
         });
 
         expect(kept(), isEmpty);
+        expect(lines.last.$2, startsWith('[USB] the Flipper is gone; '));
       });
 
       test('for one pulled out during a write', () async {
@@ -467,23 +537,59 @@ void main() {
         expect(kept(), isEmpty);
       });
 
-      test('for a reconnect to a Flipper that is gone', () async {
-        attached = [];
-        answers['create'] = () => throw PlatformException(
-          code: 'UsbSerialPlugin',
-          message: 'No such device',
-        );
+      // A phone that numbers its devices from the start again once the port is
+      // empty gives the same id twice.
+      test('for one that is back in with the same id', () async {
+        await through(() async {
+          await connect();
+          inputSink.endOfStream();
+          await pumpEventQueue();
+          eventSink.success({
+            'event': UsbEvent.ACTION_USB_DETACHED,
+            'deviceName': '/dev/bus/usb/001/002',
+            'deviceId': 2,
+          });
+        });
+
+        expect(kept(), isEmpty);
+      });
+
+      test('for a close after the cable came out', () async {
+        await through(() async {
+          final transport = await connect();
+          attached = [];
+          answers['DTR down'] = gone;
+          await transport.close();
+        });
+
+        expect(kept(), isEmpty);
+      });
+
+      // Back in the list by the time that is read, and still no failure.
+      test('for an open of a Flipper that is gone', () async {
+        answers['create'] = notListed;
 
         await through(
-          () => expectLater(create(), throwsA(isA<PlatformException>())),
+          () => expectLater(create(), throwsA(isA<FlipperUsbGoneError>())),
         );
 
         expect(kept(), isEmpty);
       });
 
-      test('for a permission the user refused', () async {
+      test('for a permission refused at our own request', () async {
+        messenger.setMockMethodCallHandler(
+          usbPermissionChannel,
+          (_) async => 'denied',
+        );
+
+        await through(() => expectLater(create(), throwsA(isA<StateError>())));
+
+        expect(lines, isEmpty);
+      });
+
+      test('for a permission refused at the plugin\'s request', () async {
         answers['create'] = () => throw PlatformException(
-          code: 'UsbSerialPlugin',
+          code: 'UsbSerialPortAdapter',
           message: 'Failed to acquire permissions.',
         );
 
@@ -514,6 +620,49 @@ void main() {
         await through(failedWrite);
 
         expect(kept(), [contains('whether the cable is out is not known')]);
+      });
+
+      // The session has a line of its own for each step of the drop.
+      test('for a cable pulled out during a request of a session', () async {
+        final session = FlipperSession(
+          _Client(),
+          FlipperDevice(
+            id: 'usb:1',
+            name: 'Flipper Test',
+            link: FlipperLink.usb,
+            source: _source,
+          ),
+        );
+        await session.establishLocked();
+        void answer(String text) => Timer.run(
+          () => inputSink.success(Uint8List.fromList(ascii.encode(text))),
+        );
+        final onWrites = [
+          () => answer(FlipperClient.cliPromptLine),
+          () => answer('start_rpc_session\r\n'),
+          () {
+            attached = [];
+            answers['create'] = notListed;
+            gone();
+          },
+        ].iterator;
+        answers['write'] = () => (onWrites..moveNext()).current();
+
+        await expectLater(
+          session.callRpcFrames(Main(systemPingRequest: PingRequest())),
+          throwsA(anything),
+        );
+        await Future<void>.delayed(FlipperClient.reconnectSettle * 1.5);
+
+        expect(kept(), isEmpty);
+        for (final step in [
+          '[RPC] tx failed',
+          '[FlipperClient] transport closed',
+          '[FlipperClient] connect failed',
+          '[FlipperClient] reconnect failed',
+        ]) {
+          expect(lines.map((line) => line.$2), contains(startsWith(step)));
+        }
       });
     });
   });
