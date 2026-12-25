@@ -59,6 +59,14 @@ void main() {
 
       client.first!.onTransportFault(FlipperTransportError('BLE link lost'));
       await _until(() => ops.dials > 0, 'the loop never started dialling');
+      // Errors on every link but Android's USB, see `Transport.logFault`.
+      expect(
+        errors,
+        containsAll([
+          '[Transport] fault: BLE link lost',
+          contains('transport closed: BLE link lost'),
+        ]),
+      );
 
       await _until(
         () => client.sessions.isEmpty,

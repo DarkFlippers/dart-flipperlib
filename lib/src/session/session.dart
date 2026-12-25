@@ -219,7 +219,8 @@ class FlipperSession {
       onFailed?.call();
       _linkPhase = LinkPhase.disconnected;
       _clearConnecting();
-      Log.error(
+      _logConnectFailure(
+        error,
         '[FlipperClient] connect failed '
         'device=${device.name} link=${device.link.name}: $error',
       );
@@ -258,6 +259,10 @@ class FlipperSession {
     Log.info('[FlipperClient] connected to ${device.name}');
     return device;
   }
+
+  // A Flipper that was unplugged cannot be connected to, and nothing is wrong.
+  static void _logConnectFailure(Object error, String line) =>
+      error is FlipperUsbGoneError ? Log.info(line) : Log.error(line);
 
   // The single teardown path for every way a session ends. Detaches all
   // session state synchronously before the first await, so late transport
@@ -463,7 +468,7 @@ class FlipperSession {
     try {
       await establishLocked(deadline: deadline);
     } catch (error) {
-      Log.error('[FlipperClient] reconnect failed: $error');
+      _logConnectFailure(error, '[FlipperClient] reconnect failed: $error');
       await teardownLocked(reason);
       // The mode is already `disconnected`, so _setMode stayed silent; emit
       // the final (non-reconnecting) state explicitly so listeners leave the
@@ -537,7 +542,7 @@ class FlipperSession {
     final detailedReason = active == null
         ? reason
         : FlipperTransportError('$reason; active ${active.describe()}');
-    Log.error('[FlipperClient] transport closed: $detailedReason');
+    transport.logFault('[FlipperClient] transport closed: $detailedReason');
     _scheduleFaultRecovery(_sessionGen, detailedReason);
   }
 
@@ -1194,7 +1199,9 @@ class FlipperSession {
         break;
       }
       if (writeError != null) {
-        Log.error('[RPC] tx failed ${request.describe()}: $writeError');
+        transport.logFault(
+          '[RPC] tx failed ${request.describe()}: $writeError',
+        );
         _activeRequest = null;
         _releaseTxGroup(frame.commandId);
         for (final queued in batch) {

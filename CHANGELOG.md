@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+Changed:
+
+- USB on Android uses `usb_serial` 0.6, which has other drivers. A write that
+  the Flipper does not take now ends the link instead of passing for sent, and
+  the port is closed after every fault, not only when the app disconnects.
+
+Added:
+
+- `flipperUsbFaultSink` is told what failed on a USB link on Android: the
+  operation, how it failed, the driver and its sentence, the size of the write
+  and the times. A cable that was pulled out is not a failure: the log says at
+  info that the link dropped. A step it cut short, such as the CLI handshake,
+  may still log a failure of its own.
+- `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
+  plugged in any more.
+
 Breaking:
 
 - `UpdateResponse_UpdateResultCode` numbers its values as the firmware sends

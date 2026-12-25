@@ -177,13 +177,17 @@ abstract class Transport {
     if (_lifecycle == TransportLifecycle.closed) return;
     _lifecycle = TransportLifecycle.closed;
     _closeReason = reason;
-    Log.error('[Transport] fault: $reason');
+    logFault('[Transport] fault: $reason');
     _failPendingWrites(reason);
     onFaultExtra(reason);
     if (!_bytesCtrl.isClosed) {
       unawaited(_bytesCtrl.close());
     }
   }
+
+  /// Logs [line], which says that this link failed. As an error, because most
+  /// transports cannot tell a fault from a device that was taken away.
+  void logFault(String line) => Log.error(line);
 
   // Releases platform resources and wakes internal waiters after a fault.
   // Must not throw.

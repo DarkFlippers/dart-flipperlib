@@ -14,6 +14,7 @@ export 'src/model/enums.dart';
 export 'src/model/device.dart';
 export 'src/model/exceptions.dart';
 export 'src/model/update_refusal.dart';
+export 'src/model/usb_fault.dart';
 export 'src/common/log.dart';
 export 'src/model/connect_error.dart';
 export 'src/model/device_id.dart';
