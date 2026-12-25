@@ -338,17 +338,41 @@ void main() {
       expect(faults.single.detail, isNull);
     });
 
-    test('with the time of the call that failed, not of all before', () async {
-      const opening = Duration(milliseconds: 300);
-      answers['open'] = () {
-        sleep(opening);
+    group('with the time of the call that failed, not of', () {
+      const slow = Duration(milliseconds: 300);
+      Object? slowly() {
+        sleep(slow);
         return true;
-      };
-      answers['setPortParameters'] = driverError;
+      }
 
-      await through(() => expectLater(create(), throwsA(anything)));
+      for (final (before, step) in [
+        ('open', 'setPortParameters'),
+        ('setPortParameters', 'DTR up'),
+      ]) {
+        test('$before before $step', () async {
+          answers[before] = slowly;
+          answers[step] = driverError;
 
-      expect(faults.single.elapsed, lessThan(opening));
+          await through(() => expectLater(create(), throwsA(anything)));
+
+          expect(faults.single.elapsed, lessThan(slow));
+        });
+      }
+
+      test('the first half of a nudge', () async {
+        await through(() async {
+          final transport = await connect();
+          // Only the first: closing the port lowers DTR again.
+          answers['DTR down'] = () {
+            answers.remove('DTR down');
+            return slowly();
+          };
+          answers['DTR up'] = driverError;
+          await expectLater(transport.nudgeCli(), throwsA(anything));
+        });
+
+        expect(faults.single.elapsed, lessThan(slow));
+      });
     });
 
     test('with the size of a write, and what the driver said of it', () async {
