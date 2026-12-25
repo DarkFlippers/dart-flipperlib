@@ -96,9 +96,21 @@ class FlipperSession {
     do {
       _nextCommandId++;
       if (_nextCommandId > 0x7FFFFFFF) _nextCommandId = 1;
-    } while (_nextCommandId == 0 || _pendingRpc.containsKey(_nextCommandId));
+    } while (_nextCommandId == 0 ||
+        _hasFfOnTheWire(_nextCommandId) ||
+        _pendingRpc.containsKey(_nextCommandId));
     return _nextCommandId;
   }
+
+  /// Whether [commandId] is sent with a 0xFF byte in it: 255, 383, 511, ...
+  ///
+  /// Such an id is not used, because the answer to it carries the same byte,
+  /// and on some Macs a 0xFF from the USB serial port arrives twice. The
+  /// answer cannot be parsed then, and the command times out: a firmware
+  /// upload on such a Mac stopped at one of these ids. What doubles the byte is
+  /// not known. qUnleashed#733.
+  static bool _hasFfOnTheWire(int commandId) =>
+      RpcProtocol.encodeVarint(commandId).contains(0xFF);
 
   void abortConnectInFlight() {
     if (_linkPhase != LinkPhase.connecting) return;

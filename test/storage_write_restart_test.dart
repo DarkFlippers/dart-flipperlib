@@ -18,7 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// six sites between them, were not drops to it while the dialog for the same
 /// event called them a device out of range. qUnleashed#366.
 ///
-/// Those two sentences do not reach this catch today - every failure that does
+/// Those two sentences do not reach this catch today - every drop that does
 /// is either a `FlipperTransportError`, which matches by type, or carries a
 /// constant whole, because a failed write and a frame the link went under are
 /// both failed with a `FlipperTransportError`, and a teardown or a reconnect
@@ -65,6 +65,14 @@ class _Flipper extends FlipperClient {
   /// reconnect still under way.
   Future<bool> Function()? waitAnswer;
 
+  /// Run for each pacing ping, with its number from 1. What it throws is what
+  /// the ping fails with: a [TimeoutException] when the Flipper did not answer,
+  /// a [FlipperTransportError] when the link dropped.
+  void Function(int ping)? onPing;
+
+  /// How many pacing pings went out.
+  int pings = 0;
+
   /// How many deletes reached the Flipper - the cleanup of a cancelled write.
   int deletes = 0;
 
@@ -91,11 +99,8 @@ class _Flipper extends FlipperClient {
 
   /// The partial file's delete after a cancel, counted in [deletes], and the
   /// pacing ping, which `storageWriteChunked` interleaves every 16 frames
-  /// on a transport that is not BLE. None of the files below is big enough to
-  /// reach one - a case over 8192 bytes would, and without this it would reach
-  /// the real `callRpcFrames`, be refused for want of a session with the exact
-  /// `No active transport` sentence, and restart for the harness's own reason
-  /// rather than the injected one.
+  /// on a transport that is not BLE, answered by [onPing]. Only a file over
+  /// 8192 bytes reaches one.
   @override
   Future<List<Main>> callRpcFrames(
     Main request, {
@@ -108,6 +113,10 @@ class _Flipper extends FlipperClient {
     bool pipelined = true,
   }) async {
     if (request.hasStorageDeleteRequest()) deletes++;
+    if (request.hasSystemPingRequest()) {
+      pings++;
+      onPing?.call(pings);
+    }
     return const [];
   }
 
@@ -346,6 +355,90 @@ void main() {
 
       expect(client.attempts, hasLength(1));
       expect(client.waits, isEmpty);
+    });
+  });
+
+  // Over USB an upload stops every 16 frames for a ping's answer. One that
+  // went missing used to end the upload, and with it a firmware install, on a
+  // link that was up and a Flipper that had taken every frame. qUnleashed#733.
+  group('a pacing ping that gets no answer', () {
+    TimeoutException unanswered(int ping) =>
+        TimeoutException('RPC timeout for ping $ping');
+
+    test('is sent once more, each time, and the upload goes on', () async {
+      final file = _bytes(20000);
+      final client = _Flipper()
+        ..onPing = (ping) {
+          if (ping.isOdd) throw unanswered(ping);
+        };
+
+      await client.storageWriteChunked('/ext/update/x.bin', file);
+
+      expect(client.attempts, [file], reason: 'nothing was sent twice');
+      expect(client.pings, 4);
+      expect(warnings, [
+        for (final frames in [16, 32])
+          '[Storage] write "/ext/update/x.bin": no answer to a ping after '
+              '$frames frames, asking once more',
+      ]);
+      expect(errors, isEmpty);
+    });
+
+    test('ends the upload when the second one gets none either', () async {
+      final client = _Flipper()..onPing = (ping) => throw unanswered(ping);
+
+      await expectLater(
+        client.storageWriteChunked('/ext/update/x.bin', _bytes(20000)),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            'RPC timeout for ping 2',
+          ),
+        ),
+      );
+
+      expect(client.pings, 2);
+      expect(client.attempts, hasLength(1), reason: 'and is not restarted');
+      expect(client.waits, isEmpty);
+    });
+
+    test('is not sent again for an upload cancelled meanwhile', () async {
+      var cancelled = false;
+      final client = _Flipper()
+        ..onPing = (ping) {
+          cancelled = true;
+          throw unanswered(ping);
+        };
+
+      await expectLater(
+        client.storageWriteChunked(
+          '/ext/update/x.bin',
+          _bytes(20000),
+          isCancelled: () => cancelled,
+        ),
+        throwsA(isA<FlipperWriteCancelledException>()),
+      );
+
+      expect(client.pings, 1);
+      expect(client.framesTaken, 16);
+      expect(warnings, [contains('16 frame(s) of it were handed to the link')]);
+    });
+
+    // Only a missing answer is asked for again. A link that dropped is the
+    // restart's to deal with.
+    test('is not what a dropped link is', () async {
+      final file = _bytes(20000);
+      final client = _Flipper()
+        ..onPing = (ping) {
+          if (ping == 1) throw FlipperTransportError('USB stream closed');
+        };
+
+      await client.storageWriteChunked('/ext/update/x.bin', file);
+
+      expect(client.attempts, [hasLength(8192), file]);
+      expect(client.waits, hasLength(1));
+      expect(client.pings, 3, reason: 'one lost, two in the restart');
     });
   });
 

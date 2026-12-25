@@ -437,6 +437,31 @@ extension FlipperStorageApi on FlipperClient {
     // it (rpc_storage.c, `rpc_system_storage_free`).
     var framesSent = 0;
 
+    Future<void> ping() => callRpcFrames(
+      Main(systemPingRequest: PingRequest()),
+      timeout: const Duration(seconds: 15),
+      priority: FlipperRequestPriority.rightNow,
+      interleavable: true,
+    );
+
+    // Holds the upload until the Flipper has taken what was sent so far.
+    Future<void> pace() async {
+      try {
+        await ping();
+      } on TimeoutException {
+        // The answer can be late, or lost on a link that is up, and the next
+        // one says the same. It does not help when the answer came damaged:
+        // what is left of it in the frame buffer spoils the next one as well.
+        // qUnleashed#733.
+        if (isCancelled?.call() ?? false) rethrow;
+        Log.warn(
+          '[Storage] write "$path": no answer to a ping after $framesSent '
+          'frames, asking once more',
+        );
+        await ping();
+      }
+    }
+
     // Returns true when the upload was cancelled mid-stream (the firmware
     // still received a valid final frame and replied with its ACK).
     Future<bool> upload() async {
@@ -488,12 +513,7 @@ extension FlipperStorageApi on FlipperClient {
             if (!hasNext) break;
 
             if (pingPace && frameIndex % 16 == 0) {
-              await callRpcFrames(
-                Main(systemPingRequest: PingRequest()),
-                timeout: const Duration(seconds: 15),
-                priority: FlipperRequestPriority.rightNow,
-                interleavable: true,
-              );
+              await pace();
             }
           }
           Log.info('[Storage] $frameIndex frames sent, awaiting ACK');

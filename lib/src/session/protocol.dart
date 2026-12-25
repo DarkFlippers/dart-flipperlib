@@ -6,14 +6,14 @@ import '../proto/generated/flipper.pb.dart';
 class RpcProtocol {
   static Uint8List encode(Main message) {
     final payload = message.writeToBuffer();
-    final prefix = _encodeVarint(payload.length);
+    final prefix = encodeVarint(payload.length);
     final buffer = Uint8List(prefix.length + payload.length);
     buffer.setRange(0, prefix.length, prefix);
     buffer.setRange(prefix.length, buffer.length, payload);
     return buffer;
   }
 
-  static List<int> _encodeVarint(int value) {
+  static List<int> encodeVarint(int value) {
     final bytes = <int>[];
     while (value > 0x7F) {
       bytes.add((value & 0x7F) | 0x80);
