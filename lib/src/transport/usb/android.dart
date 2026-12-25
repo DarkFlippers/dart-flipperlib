@@ -82,7 +82,8 @@ const _permissionDenied = 'USB permission denied or port unavailable';
 /// the gate below could not.
 const _pluginPermissionDenied = 'Failed to acquire permissions.';
 
-/// usb_serial's sentence for a device that is not in the device list.
+/// usb_serial's sentence for a device that is not plugged in: one that went
+/// after the gate answered, or that the gate was not there to look for.
 const _pluginDeviceGone = 'No such device';
 
 /// Gets USB permission for [device] before usb_serial opens it.
@@ -95,10 +96,10 @@ const _pluginDeviceGone = 'No such device';
 /// cable did nothing. The native side answers as soon as the app holds the
 /// permission, whichever dialog gave it; usb_serial then opens without asking.
 ///
-/// Left to usb_serial, which asks the way it always has: a device the native
-/// side cannot find (usb_serial reports it missing itself), and a gate that is
-/// not there or fails, which is said. A gate torn down with its engine ends
-/// the open instead: nothing is left to open it for.
+/// Left to usb_serial, which asks the way it always has: a gate that is not
+/// there or fails, which is said. A gate torn down with its engine ends the
+/// open instead: nothing is left to open it for. So does a device that is not
+/// plugged in, as [FlipperUsbGoneError].
 Future<void> _ensurePermission(UsbDevice device) async {
   final String? answer;
   try {
@@ -124,8 +125,10 @@ Future<void> _ensurePermission(UsbDevice device) async {
     return;
   }
   switch (answer) {
-    case 'granted' || 'gone':
+    case 'granted':
       return;
+    case 'gone':
+      throw FlipperUsbGoneError(device.deviceName);
     case 'denied':
       throw StateError(_permissionDenied);
     case 'unanswered':
@@ -141,10 +144,12 @@ Future<void> _ensurePermission(UsbDevice device) async {
 const _driver = 'usb_serial CdcAcm';
 
 /// The least time usb_serial gives a write.
-const _writeLimit = Duration(seconds: 2);
+@visibleForTesting
+Duration usbWriteLimit = const Duration(seconds: 2);
 
 /// The time it gives a change of DTR or of the port's settings.
-const _controlLimit = Duration(seconds: 5);
+@visibleForTesting
+Duration usbControlLimit = const Duration(seconds: 5);
 
 /// How a call failed that took [elapsed] and had [limit]. The error is the same
 /// for one that ran out of time as for any other, so the time it took decides.
@@ -244,28 +249,27 @@ class AndroidUsbTransport extends Transport {
       if (sentence == _pluginDeviceGone) {
         throw FlipperUsbGoneError(usbDevice.deviceName);
       }
-      if (sentence != _pluginPermissionDenied) {
-        // The two above, where usb_serial answered without an error.
-        final refused = e is StateError;
-        unawaited(
-          _reportUnlessUnplugged(
-            usbDevice,
-            FlipperUsbFault(
-              operation: operation,
-              kind: refused
-                  ? FlipperUsbFaultKind.refused
-                  // An open has no limit to run out of: it may have waited for
-                  // the user to answer usb_serial's own permission request.
-                  : operation == FlipperUsbOperation.open
-                  ? FlipperUsbFaultKind.error
-                  : _kindAfter(elapsed, _controlLimit),
-              driver: _driver,
-              elapsed: elapsed,
-              detail: refused ? null : sentence,
-            ),
+      if (sentence == _pluginPermissionDenied) rethrow;
+      // The two above, where usb_serial answered without an error.
+      final refused = e is StateError;
+      unawaited(
+        _reportUnlessUnplugged(
+          usbDevice,
+          FlipperUsbFault(
+            operation: operation,
+            kind: switch (operation) {
+              _ when refused => FlipperUsbFaultKind.refused,
+              // An open has no limit to run out of: it may have waited for the
+              // user to answer usb_serial's own permission request.
+              FlipperUsbOperation.open => FlipperUsbFaultKind.error,
+              _ => _kindAfter(elapsed, usbControlLimit),
+            },
+            driver: _driver,
+            elapsed: elapsed,
+            detail: refused ? null : sentence,
           ),
-        );
-      }
+        ),
+      );
       // Open, and nobody holds it yet: nothing else would close it, and the
       // plugin would read from it for the life of the app.
       await transport?._release();
@@ -371,7 +375,7 @@ class AndroidUsbTransport extends Transport {
       // The Flipper did not take it all in that time, or the transfer failed,
       // or the Flipper is gone. Some of the bytes may be with it already, so
       // whatever followed on this link would be read as the rest of them.
-      kind = _kindAfter(took.elapsed, _writeLimit);
+      kind = _kindAfter(took.elapsed, usbWriteLimit);
       detail = _sentence(e);
       error = FlipperTransportError(
         'Android USB write failed (${bytes.length} bytes): $detail',
@@ -409,7 +413,7 @@ class AndroidUsbTransport extends Transport {
       _fail(
         error,
         FlipperUsbOperation.dtr,
-        _kindAfter(took.elapsed, _controlLimit),
+        _kindAfter(took.elapsed, usbControlLimit),
         took.elapsed,
         detail: detail,
       );
@@ -428,16 +432,13 @@ class AndroidUsbTransport extends Transport {
   @override
   Future<void> doClose() => _release(orderly: true);
 
-  bool _released = false;
-
-  /// Closes the port, once. Never throws.
+  /// Closes the port. Never throws. Runs once: [_fail] and [close] both act
+  /// only on an active link.
   ///
   /// [orderly] is a close of a link that worked until now, where a DTR that
   /// will not go down is a failure of its own. After a fault it belongs to that
   /// fault, which is reported already.
   Future<void> _release({bool orderly = false}) async {
-    if (_released) return;
-    _released = true;
     await _inputSub?.cancel();
     _inputSub = null;
     final took = Stopwatch()..start();
@@ -451,7 +452,7 @@ class AndroidUsbTransport extends Transport {
       if (orderly) {
         _report(
           FlipperUsbOperation.close,
-          _kindAfter(took.elapsed, _controlLimit),
+          _kindAfter(took.elapsed, usbControlLimit),
           took.elapsed,
           detail: _sentence(e),
         );

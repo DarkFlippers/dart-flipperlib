@@ -1,5 +1,6 @@
 import 'package:flipperlib/flipperlib.dart'
     show FlipperClient, FlipperUsbOpenUnansweredError;
+import 'package:flipperlib/src/model/connect_error.dart';
 import 'package:flipperlib/src/model/discovered.dart';
 import 'package:flipperlib/src/transport/usb/android.dart';
 import 'package:flipperlib/src/transport/usb/platform.dart';
@@ -110,13 +111,12 @@ void main() {
     expect(calls, ['gate:ensurePermission']);
   });
 
-  // usb_serial reports a missing device itself, as it always has.
-  test('a device the gate cannot find is left to usb_serial', () async {
+  test('a device the gate cannot find ends the open', () async {
     permission(() => 'gone');
 
-    await open();
+    await expectLater(open(), throwsA(isA<FlipperUsbGoneError>()));
 
-    expect(calls.take(2), ['gate:ensurePermission', 'usb_serial:create']);
+    expect(calls, ['gate:ensurePermission']);
   });
 
   test('a gate that fails falls back to usb_serial asking', () async {

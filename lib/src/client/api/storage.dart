@@ -513,9 +513,9 @@ extension FlipperStorageApi on FlipperClient {
     // The caller hears only that it was cancelled, so the warning is the one
     // place a partial file is mentioned - with the failure the attempt ended
     // in, when that was not the cancel itself. In a release build of the app
-    // it is also the only line that ties the failure to this write: the
-    // transport and the session log the drop at error, but storage's own line
-    // naming the write is info.
+    // it is also the only line that ties the failure to this write: the lines
+    // the transport and the session have for the drop do not name it, and
+    // storage's own line that does is info.
     void throwIfCancelled(Object failure) {
       if (!(isCancelled?.call() ?? false)) return;
       if (framesSent > 0) {

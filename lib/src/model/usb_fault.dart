@@ -60,7 +60,8 @@ class FlipperUsbFault {
   final FlipperUsbOperation operation;
   final FlipperUsbFaultKind kind;
 
-  /// The plugin and the driver in it that held the port.
+  /// The plugin, and the driver in it that a Flipper gets. The plugin does not
+  /// say which one it took.
   final String driver;
 
   /// How long the failed call took. For [FlipperUsbOperation.read] that is

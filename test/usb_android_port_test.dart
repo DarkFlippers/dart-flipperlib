@@ -12,15 +12,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:usb_serial/usb_serial.dart';
 
-/// The real client, with the Android transport on whatever runs the test.
-class _Client extends FlipperClient {
-  @override
-  Future<Transport> openTransport(FlipperDevice device) =>
-      const AndroidUsbPlatform().openTransport(
-        device.source as AndroidUsbDiscoveredDevice,
-      );
-}
-
 final _source = AndroidUsbDiscoveredDevice(
   UsbDevice(
     '/dev/bus/usb/001/002',
@@ -56,12 +47,15 @@ void main() {
   late List<int> attached;
 
   final settle = usbUnplugSettle;
+  final writeLimit = usbWriteLimit;
+  final controlLimit = usbControlLimit;
+  const quick = Duration(milliseconds: 50);
 
   /// Waits longer than a report waits to be made.
-  Future<void> reportsMade() => Future<void>.delayed(usbUnplugSettle * 2);
+  Future<void> reportsMade() => Future<void>.delayed(quick * 2);
 
   setUp(() {
-    usbUnplugSettle = const Duration(milliseconds: 50);
+    usbUnplugSettle = quick;
     calls = [];
     answers = {'open': () => true, 'close': () => true};
     attached = [2];
@@ -100,6 +94,8 @@ void main() {
     // Or a report of this test is made during the next one.
     await reportsMade();
     usbUnplugSettle = settle;
+    usbWriteLimit = writeLimit;
+    usbControlLimit = controlLimit;
     for (final channel in [usbPermissionChannel, serial, port]) {
       messenger.setMockMethodCallHandler(channel, null);
     }
@@ -109,15 +105,15 @@ void main() {
     Log.sink = null;
   });
 
-  Never gone() => throw PlatformException(
-    code: 'UsbSerialPortAdapter',
-    message: 'write failed: Error writing 64 bytes at offset 128',
+  Never Function() fails(String sentence) =>
+      () => throw PlatformException(
+        code: 'UsbSerialPortAdapter',
+        message: sentence,
+      );
+  final driverError = fails(
+    'write failed: Error writing 64 bytes at offset 128',
   );
-
-  Never notListed() => throw PlatformException(
-    code: 'UsbSerialPortAdapter',
-    message: 'No such device',
-  );
+  final notListed = fails('No such device');
 
   Future<Transport> create() =>
       const AndroidUsbPlatform().openTransport(_source);
@@ -139,7 +135,7 @@ void main() {
 
   for (final refused in ['setPortParameters', 'DTR up']) {
     test('closes a port that opened and then refused $refused', () async {
-      answers[refused] = gone;
+      answers[refused] = driverError;
 
       await expectLater(create(), throwsA(isA<PlatformException>()));
 
@@ -162,7 +158,7 @@ void main() {
 
   test('closes the port when DTR cannot be lowered', () async {
     final transport = await connect();
-    answers['DTR down'] = gone;
+    answers['DTR down'] = driverError;
 
     await transport.close();
 
@@ -171,7 +167,7 @@ void main() {
 
   test('a write that fails takes the link down and closes the port', () async {
     final transport = await connect();
-    answers['write'] = gone;
+    answers['write'] = driverError;
 
     await expectLater(
       transport.write(bytes),
@@ -192,7 +188,7 @@ void main() {
 
   test('what waited behind a failed write is not sent', () async {
     final transport = await connect();
-    answers['write'] = gone;
+    answers['write'] = driverError;
 
     await Future.wait([
       for (var i = 0; i < 2; i++)
@@ -238,7 +234,7 @@ void main() {
   for (final refused in ['DTR down', 'DTR up']) {
     test('a nudge that fails at $refused takes the link down', () async {
       final transport = await connect();
-      answers[refused] = gone;
+      answers[refused] = driverError;
 
       await expectLater(
         transport.nudgeCli(),
@@ -256,7 +252,7 @@ void main() {
     final transport = await connect();
     answers['write'] = () {
       inputSink.endOfStream();
-      return gone();
+      return driverError();
     };
 
     await expectLater(
@@ -315,9 +311,9 @@ void main() {
       ('DTR up', FlipperUsbOperation.dtr),
     ]) {
       test('when connecting fails at $step', () async {
-        answers[step] = gone;
+        answers[step] = driverError;
         // Fails too, and is the same failure.
-        answers['DTR down'] = gone;
+        answers['DTR down'] = driverError;
 
         await through(
           () => expectLater(create(), throwsA(isA<PlatformException>())),
@@ -343,22 +339,20 @@ void main() {
     });
 
     test('with the time of the call that failed, not of all before', () async {
+      const opening = Duration(milliseconds: 300);
       answers['open'] = () {
-        sleep(const Duration(milliseconds: 300));
+        sleep(opening);
         return true;
       };
-      answers['setPortParameters'] = gone;
+      answers['setPortParameters'] = driverError;
 
       await through(() => expectLater(create(), throwsA(anything)));
 
-      expect(
-        faults.single.elapsed,
-        lessThan(const Duration(milliseconds: 300)),
-      );
+      expect(faults.single.elapsed, lessThan(opening));
     });
 
     test('with the size of a write, and what the driver said of it', () async {
-      answers['write'] = gone;
+      answers['write'] = driverError;
 
       await through(failedWrite);
 
@@ -377,34 +371,43 @@ void main() {
       ]);
     });
 
+    Never Function() failsAfter(Duration time) => () {
+      sleep(time);
+      return driverError();
+    };
+
     test('as a timeout when the write ran out of its time', () async {
-      answers['write'] = () {
-        sleep(const Duration(seconds: 2));
-        return gone();
-      };
+      usbWriteLimit = quick;
+      answers['write'] = failsAfter(quick * 2);
 
       await through(failedWrite);
 
       expect(faults.single.kind, FlipperUsbFaultKind.timeout);
-      expect(faults.single.elapsed, greaterThan(const Duration(seconds: 1)));
+      expect(faults.single.elapsed, greaterThan(quick));
     });
 
-    // The driver has five seconds for these, and an open has no limit.
+    // An open has no limit: it may have waited for the user.
     for (final (step, kind) in [
       ('open', FlipperUsbFaultKind.error),
       ('setPortParameters', FlipperUsbFaultKind.timeout),
+      ('DTR up', FlipperUsbFaultKind.timeout),
     ]) {
-      test('as ${kind.name} when $step fails after five seconds', () async {
-        answers[step] = () {
-          sleep(const Duration(seconds: 5));
-          return gone();
-        };
+      test('as ${kind.name} when $step fails late', () async {
+        usbControlLimit = quick;
+        answers[step] = failsAfter(quick * 2);
 
         await through(() => expectLater(create(), throwsA(anything)));
 
         expect(faults.single.kind, kind);
       });
     }
+
+    // As usb_serial 0.6 has them: `WRITE_TIMEOUT_BASE_MS` in its port adapter,
+    // and the timeout of a control transfer in its CdcAcm driver.
+    test('against the limits the driver has', () {
+      expect(writeLimit, const Duration(seconds: 2));
+      expect(controlLimit, const Duration(seconds: 5));
+    });
 
     test('when a write is never answered', () {
       answers['write'] = () => Completer<Object?>().future;
@@ -421,7 +424,7 @@ void main() {
     test('when the CLI nudge cannot change DTR', () async {
       await through(() async {
         final transport = await connect();
-        answers['DTR up'] = gone;
+        answers['DTR up'] = driverError;
         await expectLater(
           transport.nudgeCli(),
           throwsA(isA<FlipperTransportError>()),
@@ -458,7 +461,7 @@ void main() {
     test('when our own close leaves DTR up', () async {
       await through(() async {
         final transport = await connect();
-        answers['DTR down'] = gone;
+        answers['DTR down'] = driverError;
         await transport.close();
       });
 
@@ -469,9 +472,9 @@ void main() {
     test('once, however many calls it fails', () async {
       answers['write'] = () {
         inputSink.endOfStream();
-        return gone();
+        return driverError();
       };
-      answers['DTR down'] = gone;
+      answers['DTR down'] = driverError;
 
       await through(() async {
         final transport = await connect();
@@ -503,7 +506,7 @@ void main() {
       // ships with, or one too short would pass.
       test('for one that leaves the device list half a second later', () {
         usbUnplugSettle = settle;
-        answers['write'] = gone;
+        answers['write'] = driverError;
 
         fakeAsync((async) {
           unawaited(failedWrite());
@@ -519,7 +522,7 @@ void main() {
       test('for one pulled out during a write', () async {
         answers['write'] = () {
           attached = [];
-          return gone();
+          return driverError();
         };
 
         await through(failedWrite);
@@ -558,7 +561,7 @@ void main() {
         await through(() async {
           final transport = await connect();
           attached = [];
-          answers['DTR down'] = gone;
+          answers['DTR down'] = driverError;
           await transport.close();
         });
 
@@ -588,10 +591,7 @@ void main() {
       });
 
       test('for a permission refused at the plugin\'s request', () async {
-        answers['create'] = () => throw PlatformException(
-          code: 'UsbSerialPortAdapter',
-          message: 'Failed to acquire permissions.',
-        );
+        answers['create'] = fails('Failed to acquire permissions.');
 
         await through(
           () => expectLater(create(), throwsA(isA<PlatformException>())),
@@ -614,8 +614,8 @@ void main() {
       });
 
       test('when the device list cannot be read, which the log says', () async {
-        answers['listDevices'] = gone;
-        answers['write'] = gone;
+        answers['listDevices'] = driverError;
+        answers['write'] = driverError;
 
         await through(failedWrite);
 
@@ -625,7 +625,7 @@ void main() {
       // The session has a line of its own for each step of the drop.
       test('for a cable pulled out during a request of a session', () async {
         final session = FlipperSession(
-          _Client(),
+          FlipperClient.withPlatforms(usb: const AndroidUsbPlatform()),
           FlipperDevice(
             id: 'usb:1',
             name: 'Flipper Test',
@@ -643,7 +643,7 @@ void main() {
           () {
             attached = [];
             answers['create'] = notListed;
-            gone();
+            driverError();
           },
         ].iterator;
         answers['write'] = () => (onWrites..moveNext()).current();
