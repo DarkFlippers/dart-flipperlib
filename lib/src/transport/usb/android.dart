@@ -157,8 +157,8 @@ class AndroidUsbTransport extends Transport {
       // line to us since 0.6.0.
       await port.setDTR(true);
     } catch (_) {
-      // Open, and nobody holds it yet: left so, the next attempt would find
-      // the port taken.
+      // Open, and nobody holds it yet: nothing else would close it, and the
+      // plugin would read from it for the life of the app.
       await transport._release();
       rethrow;
     }
@@ -207,9 +207,9 @@ class AndroidUsbTransport extends Transport {
         'port presumed dead',
       );
     } on PlatformException catch (e) {
-      // The Flipper took nothing for that long, or is gone. Some of the bytes
-      // may be with it already, so whatever followed on this link would be
-      // read as the rest of them.
+      // The Flipper did not take it all in that time, or is gone. Some of the
+      // bytes may be with it already, so whatever followed on this link would
+      // be read as the rest of them.
       error = FlipperTransportError(
         'Android USB write failed (${bytes.length} bytes): ${e.message}',
       );
@@ -224,9 +224,19 @@ class AndroidUsbTransport extends Transport {
     if (!isActive) {
       throw StateError(transportClosedMessage);
     }
-    await _port.setDTR(false);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
-    await _port.setDTR(true);
+    try {
+      await _port.setDTR(false);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _port.setDTR(true);
+    } on PlatformException catch (e) {
+      // Maybe no shell at the other end now, and then nothing sent from here
+      // would be answered.
+      final error = FlipperTransportError(
+        'Android USB DTR change failed: ${e.message}',
+      );
+      if (isActive) onTransportFault(error);
+      throw error;
+    }
     await Future<void>.delayed(const Duration(milliseconds: 80));
     await writeAscii('\r');
   }
@@ -242,8 +252,7 @@ class AndroidUsbTransport extends Transport {
 
   bool _released = false;
 
-  /// Closes the port. Never throws, and does it once: a fault during a close
-  /// asks for it a second time.
+  /// Closes the port, once. Never throws.
   Future<void> _release() async {
     if (_released) return;
     _released = true;

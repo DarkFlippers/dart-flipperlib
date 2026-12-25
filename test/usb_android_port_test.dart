@@ -89,13 +89,20 @@ void main() {
     expect(calls, ['open', 'setPortParameters', 'DTR up']);
   });
 
-  test('closes a port that opened and then refused its settings', () async {
-    answers['DTR up'] = gone;
+  for (final refused in ['setPortParameters', 'DTR up']) {
+    test('closes a port that opened and then refused $refused', () async {
+      answers[refused] = gone;
 
-    await expectLater(create(), throwsA(isA<PlatformException>()));
+      await expectLater(create(), throwsA(isA<PlatformException>()));
 
-    expect(calls, ['open', 'setPortParameters', 'DTR up', 'DTR down', 'close']);
-  });
+      expect(calls.first, 'open');
+      expect(calls.skip(calls.indexOf(refused)), [
+        refused,
+        'DTR down',
+        'close',
+      ]);
+    });
+  }
 
   test('lowers DTR before it closes the port', () async {
     final transport = await connect();
@@ -168,6 +175,41 @@ void main() {
     await write;
 
     expect(transport.closeReason, isNull);
+    expect(calls, ['write', 'DTR down', 'close']);
+  });
+
+  // Without a new shell nothing sent afterwards is answered.
+  for (final refused in ['DTR down', 'DTR up']) {
+    test('a nudge that fails at $refused takes the link down', () async {
+      final transport = await connect();
+      answers[refused] = gone;
+
+      await expectLater(
+        transport.nudgeCli(),
+        throwsA(isA<FlipperTransportError>()),
+      );
+      await pumpEventQueue();
+
+      expect(transport.isClosed, isTrue);
+      expect(calls, isNot(contains('write')));
+      expect(calls.last, 'close');
+    });
+  }
+
+  test('a cable pulled out during a write closes the port once', () async {
+    final transport = await connect();
+    answers['write'] = () {
+      inputSink.endOfStream();
+      return gone();
+    };
+
+    await expectLater(
+      transport.write(bytes),
+      throwsA(anyOf(isA<FlipperTransportError>(), isA<StateError>())),
+    );
+    await pumpEventQueue();
+
+    expect(transport.isClosed, isTrue);
     expect(calls, ['write', 'DTR down', 'close']);
   });
 
