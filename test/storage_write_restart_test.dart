@@ -37,7 +37,12 @@ class _Flipper extends FlipperClient {
     this.onDrop,
     this.dropAtFrame = 2,
     this.laterDropAtFrame,
+    this.dropsAt = const [],
   });
+
+  /// The frame each attempt in turn drops its link at, in place of the four
+  /// below. An attempt past the end goes through.
+  final List<int> dropsAt;
 
   /// What the link throws [dropAtFrame] frames into the first upload.
   final Object? failAttemptOneWith;
@@ -140,6 +145,9 @@ class _Flipper extends FlipperClient {
       // restart has to survive the gap.
       await Future<void>.delayed(Duration.zero);
       frames++;
+      if (attempt <= dropsAt.length && frames == dropsAt[attempt - 1]) {
+        throw StateError('BLE transport closed');
+      }
       final dies = attempt == 1 ? failAttemptOneWith : failLaterWith;
       final diesAt = attempt == 1
           ? dropAtFrame
@@ -311,6 +319,89 @@ void main() {
         hasLength(1),
         reason: 'and took no for an answer',
       );
+    });
+  });
+
+  // A firmware's resources take longer over Bluetooth than some links last,
+  // and one restart was all they had. qUnleashed#750.
+  group('a persistent upload', () {
+    const path = '/ext/update/resources.ths';
+    final file = _bytes(10 * 512);
+
+    test('is sent again after every drop, and arrives whole', () async {
+      // The last one drops before a frame is out.
+      final client = _Flipper(dropsAt: [3, 5, 4, 6, 6, 1]);
+      var restarts = 0;
+
+      await client.storageWriteChunked(
+        path,
+        file,
+        persistent: true,
+        onRestart: () => restarts++,
+      );
+
+      expect(restarts, 6);
+      expect(client.attempts, hasLength(7));
+      expect(client.attempts.last, file);
+      expect(client.waits, hasLength(6));
+      expect(errors, isEmpty);
+    });
+
+    // The fourth attempt is the furthest, so the two that got no further before
+    // it no longer count.
+    test('ends once three restarts in a row got no further', () async {
+      final client = _Flipper(dropsAt: [5, 4, 3, 7, 7, 2, 6, 9]);
+
+      await expectLater(
+        client.storageWriteChunked(path, file, persistent: true),
+        throwsStateError,
+      );
+
+      expect(client.attempts, hasLength(7));
+      expect(errors, [
+        '[Storage] write "$path" failed after 6 restarts, '
+            '5 of 10 frames sent: Bad state: BLE transport closed',
+      ]);
+    });
+
+    test('ends too when no attempt gets a frame out', () async {
+      final client = _Flipper(dropsAt: List.filled(9, 1));
+
+      await expectLater(
+        client.storageWriteChunked(path, file, persistent: true),
+        throwsStateError,
+      );
+
+      expect(client.attempts, hasLength(4));
+    });
+
+    test('ends when the session does not come back', () async {
+      final client = _Flipper(dropsAt: [3, 5])..waitAnswer = () async => false;
+      var restarts = 0;
+
+      await expectLater(
+        client.storageWriteChunked(
+          path,
+          file,
+          persistent: true,
+          onRestart: () => restarts++,
+        ),
+        throwsStateError,
+      );
+
+      expect(client.attempts, hasLength(1));
+      expect(restarts, 0);
+    });
+
+    test('is not sent again for anything but a drop', () async {
+      final client = _Flipper(failAttemptOneWith: TimeoutException('rpc'));
+
+      await expectLater(
+        client.storageWriteChunked(path, file, persistent: true),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      expect(client.attempts, hasLength(1));
     });
   });
 

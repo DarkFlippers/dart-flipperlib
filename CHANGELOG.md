@@ -17,6 +17,10 @@ Added:
   may still log a failure of its own.
 - `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
   plugged in any more.
+- `storageWriteChunked` takes `persistent`, for a file that takes longer than
+  the link usually lasts: it is sent again after every drop, not once, until
+  three restarts in a row have got no further than an attempt before them.
+  `onRestart` is called for each.
 
 Breaking:
 

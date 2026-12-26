@@ -16,6 +16,10 @@ const storageReadWindow = 8192;
 /// cancelled meanwhile.
 const _cancelPoll = Duration(milliseconds: 200);
 
+/// How many restarts in a row a persistent upload may make without getting
+/// further into the file than an attempt before them.
+const _maxFruitlessRestarts = 3;
+
 extension FlipperStorageApi on FlipperClient {
   Future<FlipperRpcBatch<ListResponse>> storageList(
     ListRequest request, {
@@ -402,12 +406,19 @@ extension FlipperStorageApi on FlipperClient {
   /// the partial file is deleted (best effort).
   ///
   /// A link that drops mid-upload is waited for, and the upload sent again
-  /// from the start, once. A cancel during that wait, or one already made
-  /// when an attempt failed, sends and deletes nothing more
-  /// (dart-flipperlib#40). From here it cannot be known whether a frame
-  /// reached the Flipper, and so whether the file being replaced is whole or
-  /// a partial one is in its place: deleting would lose the first. When frames
-  /// had been handed to the link, a warning says a partial file may be left.
+  /// from the start, once - or, when [persistent], after every drop, until
+  /// three restarts in a row have got no further into the file than an attempt
+  /// before them. That is for a file big enough to take longer than the link
+  /// usually lasts. A link that does not come back still ends it, and so does
+  /// a session that gives up on one that keeps dropping at once. [onRestart]
+  /// is called before each attempt after the first, with the link back.
+  ///
+  /// A cancel during that wait, or one already made when an attempt failed,
+  /// sends and deletes nothing more (dart-flipperlib#40). From here it cannot
+  /// be known whether a frame reached the Flipper, and so whether the file
+  /// being replaced is whole or a partial one is in its place: deleting would
+  /// lose the first. When frames had been handed to the link, a warning says a
+  /// partial file may be left.
   ///
   /// An error the Flipper answers with, such as a full card, ends the upload
   /// there and then, and is what this throws unless [isCancelled] already
@@ -421,6 +432,8 @@ extension FlipperStorageApi on FlipperClient {
     Duration timeout = const Duration(seconds: 300),
     FlipperRequestPriority priority = FlipperRequestPriority.background,
     bool Function()? isCancelled,
+    bool persistent = false,
+    void Function()? onRestart,
   }) async {
     final total = data.length;
     final rpcChunkSize = transport?.storageChunkSize ?? Transport.bleChunkSize;
@@ -561,12 +574,15 @@ extension FlipperStorageApi on FlipperClient {
       throw FlipperWriteCancelledException(path);
     }
 
-    // Restarted once after a link drop, as the read is. The read goes on from
-    // the window it lost; the write starts again from offset 0, because the
-    // firmware opens the file with CREATE_ALWAYS, which replaces whatever
-    // partial file the lost attempt left.
+    // Restarted after a link drop: once, as the read is, or for as long as it
+    // gets anywhere when [persistent]. The read goes on from the window it
+    // lost; the write starts again from offset 0, because the firmware opens
+    // the file with CREATE_ALWAYS, which replaces whatever partial file the
+    // lost attempt left.
     bool cancelled;
-    for (var restarted = false; ; restarted = true) {
+    var furthest = 0;
+    var fruitless = 0;
+    for (var restarts = 0; ; restarts++) {
       try {
         cancelled = await upload();
         break;
@@ -575,10 +591,23 @@ extension FlipperStorageApi on FlipperClient {
         // and the caller has its answer.
         if (e is FlipperRpcException) unawaited(_closeRefusedWrite(path));
         throwIfCancelled(e);
-        if (restarted || !isLinkDropError(e)) {
+        if (attemptFrames > furthest) {
+          furthest = attemptFrames;
+          fruitless = 0;
+        } else if (restarts > 0) {
+          fruitless++;
+        }
+        final spent = persistent
+            ? fruitless == _maxFruitlessRestarts
+            : restarts > 0;
+        if (spent || !isLinkDropError(e)) {
+          final after = switch (restarts) {
+            0 => '',
+            1 => ' after its restart',
+            _ => ' after $restarts restarts',
+          };
           Log.error(
-            '[Storage] write "$path" failed'
-            '${restarted ? ' after its restart' : ''}, $attemptFrames of '
+            '[Storage] write "$path" failed$after, $attemptFrames of '
             '$totalFrames frames sent: $e',
           );
           rethrow;
@@ -591,6 +620,7 @@ extension FlipperStorageApi on FlipperClient {
         throwIfCancelled(e);
         if (!restored) rethrow;
         Log.info('[Storage] link restored, restarting write "$path"');
+        onRestart?.call();
       }
     }
 
