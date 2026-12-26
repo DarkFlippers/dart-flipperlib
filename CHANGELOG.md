@@ -40,7 +40,7 @@ Fixed:
   before it fails.
 - An upload stops at the first error the Flipper answers with, and fails with
   it. It used to send the rest of the file first, which opened the file on the
-  Flipper again and again, and the log did not say what the error was.
+  Flipper again and again, and only then said what the error was.
 
 ## 1.0.0
 

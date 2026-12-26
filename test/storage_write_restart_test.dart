@@ -36,6 +36,7 @@ class _Flipper extends FlipperClient {
     this.failLaterWith,
     this.onDrop,
     this.dropAtFrame = 2,
+    this.laterDropAtFrame,
   });
 
   /// What the link throws [dropAtFrame] frames into the first upload.
@@ -44,6 +45,9 @@ class _Flipper extends FlipperClient {
   /// The frame the link dies at, instead of sending it. At 1 no frame of the
   /// attempt went out.
   final int dropAtFrame;
+
+  /// The same for every attempt after the first, when it is another frame.
+  final int? laterDropAtFrame;
 
   /// What it throws [dropAtFrame] frames into every attempt after the first.
   /// Null means the restart succeeds.
@@ -136,7 +140,10 @@ class _Flipper extends FlipperClient {
       await Future<void>.delayed(Duration.zero);
       frames++;
       final dies = attempt == 1 ? failAttemptOneWith : failLaterWith;
-      if (dies != null && frames == dropAtFrame) {
+      final diesAt = attempt == 1
+          ? dropAtFrame
+          : laterDropAtFrame ?? dropAtFrame;
+      if (dies != null && frames == diesAt) {
         onDrop?.call();
         throw dies;
       }
@@ -256,6 +263,7 @@ void main() {
         final client = _Flipper(
           failAttemptOneWith: StateError('BLE transport closed'),
           failLaterWith: StateError('BLE transport closed again'),
+          laterDropAtFrame: 1,
         );
 
         await expectLater(
@@ -273,7 +281,7 @@ void main() {
         expect(client.waits, hasLength(1));
         expect(errors, [
           '[Storage] write "/ext/nfc/x.nfc" failed after its restart, '
-              '1 of 4 frames sent: Bad state: BLE transport closed again',
+              '0 of 4 frames sent: Bad state: BLE transport closed again',
         ]);
       },
     );

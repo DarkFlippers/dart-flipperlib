@@ -36,12 +36,14 @@ class _Client extends FlipperClient {
   }
 }
 
-/// A Flipper that answers pings, and refuses every write frame from
-/// [refuseFrom] on, as one whose card fails does.
+/// A Flipper that refuses the write frames from [refuseFrom] on, and keeps a
+/// write open as the firmware does: from a frame it takes until the last one,
+/// a refusal or another storage command.
 class _RefusingLink extends PlainLink {
   _RefusingLink({
     this.refuseFrom = 3,
-    this.refusalWaitsForPing = false,
+    this.refusals = 1000,
+    this.refusalIsLate = false,
     this.answersPings = true,
     this.onRefused,
   });
@@ -49,9 +51,13 @@ class _RefusingLink extends PlainLink {
   /// The first write frame refused, counted from 1.
   final int refuseFrom;
 
-  /// Keeps a refusal back until the next ping, so that it is read while the
-  /// upload waits for that ping's answer.
-  final bool refusalWaitsForPing;
+  /// How many frames it refuses. The ones after them it takes: a write opened
+  /// again empties the file, which makes room on a full card.
+  final int refusals;
+
+  /// Keeps a refusal back until the next request is there, so the upload reads
+  /// it with that one already sent.
+  final bool refusalIsLate;
 
   final bool answersPings;
 
@@ -68,19 +74,28 @@ class _RefusingLink extends PlainLink {
 
   int pings = 0;
 
+  /// Whether a write is open.
+  bool writing = false;
+
   @override
   Future<void> rawWrite(Uint8List bytes) async {
     for (final request in _requests.push(bytes).frames) {
       final id = request.commandId;
+      _held
+        ..forEach(_answer)
+        ..clear();
       if (request.hasStorageWriteRequest()) {
         writes.add(request);
+        writing = request.hasNext;
         if (writes.length < refuseFrom) continue;
+        if (writes.length >= refuseFrom + refusals) continue;
+        writing = false;
         final refusal = Main(
           commandId: id,
           commandStatus: CommandStatus.ERROR_STORAGE_INTERNAL,
           empty: Empty(),
         );
-        if (refusalWaitsForPing) {
+        if (refusalIsLate) {
           _held.add(refusal);
         } else {
           _answer(refusal);
@@ -88,15 +103,22 @@ class _RefusingLink extends PlainLink {
         onRefused?.call();
       } else if (request.hasSystemPingRequest()) {
         pings++;
-        _held
-          ..forEach(_answer)
-          ..clear();
         if (answersPings) {
           _answer(Main(commandId: id, systemPingResponse: PingResponse()));
         }
       } else if (request.hasStorageDeleteRequest()) {
+        writing = false;
         deletes.add(request.storageDeleteRequest.path);
         _answer(Main(commandId: id, empty: Empty()));
+      } else if (request.hasStorageTimestampRequest()) {
+        writing = false;
+        _answer(
+          Main(
+            commandId: id,
+            commandStatus: CommandStatus.ERROR_STORAGE_NOT_EXIST,
+            empty: Empty(),
+          ),
+        );
       }
     }
   }
@@ -149,9 +171,7 @@ void main() {
       throwsA(isA<FlipperRpcStorageInternalException>()),
     );
 
-    // The refusal is read after the frame it answers went out, and by then
-    // one more can be on its way.
-    expect(link.writes.length, inInclusiveRange(3, 4));
+    expect(link.writes, hasLength(3));
     // No empty frame to close the write: it would open the file again.
     expect(link.writes.every((frame) => frame.hasNext), isTrue);
     expect(client.waits, 0, reason: 'a refusal is not a lost link');
@@ -182,8 +202,22 @@ void main() {
     },
   );
 
+  test('leaves no write open when a frame was on its way', () async {
+    final link = _RefusingLink(refusals: 1, refusalIsLate: true);
+    final client = await connected(link);
+
+    await expectLater(
+      client.storageWriteChunked(_path, _file),
+      throwsA(isA<FlipperRpcStorageInternalException>()),
+    );
+
+    expect(link.writes, hasLength(4), reason: 'one frame was on its way');
+    expect(link.writing, isFalse);
+    expect(link.writes.every((frame) => frame.hasNext), isTrue);
+  });
+
   test('stops at a refusal read while it waited for a ping', () async {
-    final link = _RefusingLink(refuseFrom: 16, refusalWaitsForPing: true);
+    final link = _RefusingLink(refuseFrom: 16, refusalIsLate: true);
     final client = await connected(link);
 
     await expectLater(
@@ -200,7 +234,7 @@ void main() {
     fakeAsync((async) {
       final link = _RefusingLink(
         refuseFrom: 16,
-        refusalWaitsForPing: true,
+        refusalIsLate: true,
         answersPings: false,
       );
       Object? failure;
@@ -236,35 +270,54 @@ void main() {
     expect(link.deletes, isEmpty);
   });
 
-  test(
-    'a frame still in the queue when the refusal comes is not sent',
-    () async {
-      final link = _HeldLink();
-      final session = FlipperSession(_Client(link), _device);
-      await session.establishLocked();
-      addTearDown(() => session.teardownLocked('test over'));
+  test('a frame still in the queue when the refusal comes is not sent, and '
+      'the next command is', () async {
+    final link = _HeldLink();
+    final session = FlipperSession(_Client(link), _device);
+    await session.establishLocked();
+    addTearDown(() => session.teardownLocked('test over'));
 
-      // The first frame is held on the wire, and the second waits behind it.
-      final upload = session.callRpcFramesMulti(
-        (send) => Future.wait([
-          send(_write(hasNext: true)),
-          send(_write(hasNext: false)),
-        ], eagerError: true),
-      );
-      await pumpEventQueue();
-      expect(link.writes, hasLength(1));
+    // The first frame is held on the wire, and the second waits behind it.
+    final upload = session.callRpcFramesMulti(
+      (send) => Future.wait([
+        send(_write(hasNext: true)),
+        send(_write(hasNext: false)),
+      ], eagerError: true),
+    );
+    await pumpEventQueue();
+    expect(link.writes, hasLength(1));
 
-      link.refuse(link.writes.single.commandId);
-      await expectLater(
-        upload,
-        throwsA(isA<FlipperRpcStorageInternalException>()),
-      );
-      link.gate.complete();
-      await pumpEventQueue();
+    link.refuse(link.writes.single.commandId);
+    await expectLater(
+      upload,
+      throwsA(isA<FlipperRpcStorageInternalException>()),
+    );
+    link.gate.complete();
+    await pumpEventQueue();
+    expect(link.writes, hasLength(1));
 
-      expect(link.writes, hasLength(1));
-    },
-  );
+    unawaited(
+      session
+          .callRpcFrames(Main(systemPingRequest: PingRequest()))
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
+    await pumpEventQueue();
+    expect(link.writes.last.hasSystemPingRequest(), isTrue);
+  });
+
+  test('a body that lets the refusal pass still fails with it', () async {
+    final link = _RefusingLink(refuseFrom: 1);
+    final client = await connected(link);
+
+    await expectLater(
+      client.callRpcFramesMulti((send) async {
+        await send(_write(hasNext: true));
+        await pumpEventQueue();
+        await send(_write(hasNext: false)).catchError((Object _) {});
+      }),
+      throwsA(isA<FlipperRpcStorageInternalException>()),
+    );
+  });
 }
 
 /// Holds every write until [gate] opens.

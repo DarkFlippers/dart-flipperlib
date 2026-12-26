@@ -1036,7 +1036,7 @@ class FlipperSession {
         rethrow;
       }
 
-      if (!finalFrameSent) {
+      if (!finalFrameSent && pending.error == null) {
         final err = StateError(
           'Multi-frame body completed without sending a final frame '
           '(hasNext=false) for commandId=$commandId',
@@ -1247,7 +1247,12 @@ class FlipperSession {
         );
       }
 
-      if (frame.commandId != 0 && frame.hasNext) {
+      // Not for a command that failed while this frame was on the wire: it
+      // sends no more, and nothing would let the group go.
+      final failed =
+          request.holdsTxUntilAnswer &&
+          !_pendingRpc.containsKey(frame.commandId);
+      if (frame.commandId != 0 && frame.hasNext && !failed) {
         _txGroupCommandId = frame.commandId;
       }
       for (final queued in batch) {
@@ -1370,12 +1375,13 @@ class FlipperSession {
     if (pending == null) {
       if (frame.commandStatus ==
           CommandStatus.ERROR_CONTINUOUS_COMMAND_INTERRUPTED) {
-        // Expected aftermath of a timed-out multi-frame command: the firmware
-        // closes the abandoned write stream when the next command arrives and
-        // reports it against the old (already failed) commandId.
+        // Expected aftermath of a multi-frame command that timed out or was
+        // refused: the firmware closes the abandoned write stream when the
+        // next command arrives and reports it against the old (already failed)
+        // commandId.
         Log.info(
           '[RPC] firmware closed interrupted stream cmdId=$commandId '
-          '(command already timed out locally)',
+          '(command already failed locally)',
         );
         return;
       }
