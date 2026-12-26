@@ -25,12 +25,6 @@ Added:
   out of time in the queue, before any of it was sent. It says nothing about
   the Flipper, and the request can be made again.
 
-Fixed:
-
-- `reboot`, and `runUpdate` with it, while a file is being uploaded: the request
-  waited for the end of the file, and the link was let go before that. It goes
-  out between two pieces of the file now, and the link is kept until it has.
-
 Breaking:
 
 - `UpdateResponse_UpdateResultCode` numbers its values as the firmware sends
@@ -42,6 +36,9 @@ Breaking:
 
 Fixed:
 
+- `reboot`, and `runUpdate` with it, while a file is being uploaded: the request
+  waited for the end of the file, and the link was let go before that. It goes
+  out between two pieces of the file now, and the link is kept until it has.
 - USB on desktop: a switch to RPC no longer jams a Flipper whose firmware
   leaves data that comes with no shell unread until a replug. The CLI nudge
   sends nothing while DTR is low, takes only the new shell's prompt as the
