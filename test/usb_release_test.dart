@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flipperlib/src/model/enums.dart';
+import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flipperlib/src/transport/usb/isolate.dart';
 import 'package:flipperlib/src/transport/usb/link.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,6 +68,20 @@ build() {
 }
 
 void main() {
+  // The type is what says that the link went: the session passes the error on
+  // as it is when it has ended meanwhile.
+  test('a write the port did not take fails as a dropped link', () async {
+    final parts = build();
+    addTearDown(parts.events.close);
+    await parts.transport.open();
+
+    final write = parts.transport.write(Uint8List.fromList([1]));
+    parts.events.add(const DesktopUsbWriteAck(0, 'timed out'));
+
+    await expectLater(write, throwsA(isA<FlipperTransportError>()));
+    parts.events.add(const DesktopUsbExited());
+  });
+
   group('a USB transport that faults', () {
     test('tells the isolate to shut the port down', () async {
       final parts = build();
@@ -192,7 +207,7 @@ void main() {
       final drop = parts.commands.messages.single;
       parts.events.add(DesktopUsbWriteAck(seqOf(drop), 'DTR off: gone'));
 
-      await expectLater(nudging, throwsA(isA<StateError>()));
+      await expectLater(nudging, throwsA(isA<FlipperTransportError>()));
       expect(
         parts.commands.messages.whereType<DesktopUsbWriteRequest>(),
         isEmpty,

@@ -93,7 +93,11 @@ abstract class SerialUsbTransportBase extends Transport {
     } else if (message is DesktopUsbWriteAck) {
       final pending = _inFlight.remove(message.seq);
       if (message.error != null) {
-        final error = StateError('Serial write failed: ${message.error}');
+        // A dropped link by its type, as on Android: when the session has moved
+        // on by the time this lands, nothing else says that it was one.
+        final error = FlipperTransportError(
+          'Serial write failed: ${message.error}',
+        );
         if (pending != null && !pending.isCompleted) {
           pending.completeError(error);
         }

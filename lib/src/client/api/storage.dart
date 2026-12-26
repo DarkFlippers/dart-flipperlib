@@ -580,7 +580,7 @@ extension FlipperStorageApi on FlipperClient {
     // the file with CREATE_ALWAYS, which replaces whatever partial file the
     // lost attempt left.
     bool cancelled;
-    var furthest = 0;
+    var furthest = -1; // Below any attempt, so the first is never fruitless.
     var fruitless = 0;
     for (var restarts = 0; ; restarts++) {
       try {
@@ -594,7 +594,7 @@ extension FlipperStorageApi on FlipperClient {
         if (attemptFrames > furthest) {
           furthest = attemptFrames;
           fruitless = 0;
-        } else if (restarts > 0) {
+        } else {
           fruitless++;
         }
         final spent = persistent

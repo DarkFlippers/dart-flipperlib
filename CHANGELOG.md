@@ -21,6 +21,9 @@ Added:
   the link usually lasts: it is sent again after every drop, not once, until
   three restarts in a row have got no further than an attempt before them.
   `onRestart` is called for each.
+- `FlipperUnsentTimeoutException`, a `TimeoutException` for a request that ran
+  out of time in the queue, before any of it was sent. It says nothing about
+  the Flipper, and the request can be made again.
 
 Breaking:
 
