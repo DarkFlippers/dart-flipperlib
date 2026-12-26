@@ -38,6 +38,9 @@ Fixed:
   the answers an upload waits for do not have it either.
 - An upload over USB that gets no answer to a pacing ping sends it once more
   before it fails.
+- An upload stops at the first error the Flipper answers with, and fails with
+  it. It used to send the rest of the file first, which opened the file on the
+  Flipper again and again, and the log did not say what the error was.
 
 ## 1.0.0
 

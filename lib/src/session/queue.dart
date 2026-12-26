@@ -63,6 +63,7 @@ class PendingRpc {
   Duration? _watchdogTimeout;
   void Function()? _watchdogCallback;
   int _frameCount = 0;
+  Object? _error;
 
   // True once at least one frame of this command reached the transport. A
   // started command has state on the firmware side and cannot survive a link
@@ -88,6 +89,9 @@ class PendingRpc {
   // Resolves when the call settles — success or failure — and never errors,
   // so the TX worker can wait for the response without try/catch.
   Future<void> get settled => _settled.future;
+
+  // What the call failed with, null while it has not failed.
+  Object? get error => _error;
 
   int get frameCount => _frameCount;
 
@@ -145,6 +149,7 @@ class PendingRpc {
   void completeError(Object error) {
     cancelTimeout();
     if (_completer.isCompleted) return;
+    _error = error;
     _completer.completeError(error);
     _settled.complete();
   }

@@ -408,6 +408,11 @@ extension FlipperStorageApi on FlipperClient {
   /// reached the Flipper, and so whether the file being replaced is whole or
   /// a partial one is in its place: deleting would lose the first. When frames
   /// had been handed to the link, a warning says a partial file may be left.
+  ///
+  /// An error the Flipper answers with - its card full, the file open
+  /// elsewhere - ends the upload there and then, and is what this throws. It is
+  /// not sent again, and what is left at [path] is not deleted: another writer
+  /// may have the file open. dart-flipperlib#52.
   Future<void> storageWriteChunked(
     String path,
     List<int> data, {
@@ -565,7 +570,8 @@ extension FlipperStorageApi on FlipperClient {
         if (restarted || !isLinkDropError(e)) {
           Log.error(
             '[Storage] write "$path" failed'
-            '${restarted ? ' after its restart' : ''}: $e',
+            '${restarted ? ' after its restart' : ''}, $framesSent of '
+            '$totalFrames frames sent: $e',
           );
           rethrow;
         }

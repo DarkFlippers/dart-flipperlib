@@ -946,6 +946,13 @@ class FlipperSession {
     }
   }
 
+  /// Sends the frames [body] hands to `sendFrame` as one command, and answers
+  /// with what the Flipper sent back.
+  ///
+  /// A command can fail before its last frame is sent: the Flipper answers a
+  /// frame with an error, or the link drops. No frame is sent after that.
+  /// `sendFrame` fails with the command's error, and so does this call,
+  /// whatever [body] throws later. dart-flipperlib#52.
   Future<List<Main>> callRpcFramesMulti(
     Future<void> Function(Future<void> Function(Main frame) sendFrame) body, {
     Duration timeout = const Duration(seconds: 60),
@@ -982,6 +989,8 @@ class FlipperSession {
     }
 
     Future<void> sendFrame(Main frame) {
+      final failure = pending.error;
+      if (failure != null) return Future.error(failure);
       frame.commandId = commandId;
       if (trackedContent == Main_Content.notSet) {
         trackedContent = frame.whichContent();
@@ -1019,6 +1028,10 @@ class FlipperSession {
       try {
         await body(sendFrame);
       } catch (e) {
+        // What the command failed with comes before what the body made of it:
+        // a pacing ping can time out because of the refusal it waited behind.
+        final failure = pending.error;
+        if (failure != null && !identical(failure, e)) throw failure;
         _failPendingById(commandId, e);
         rethrow;
       }
@@ -1366,7 +1379,10 @@ class FlipperSession {
         );
         return;
       }
-      Log.error('[RPC] rx unmatched frame cmdId=$commandId');
+      Log.error(
+        '[RPC] rx unmatched frame cmdId=$commandId '
+        'status=${frame.commandStatus.name}',
+      );
       return;
     }
 
@@ -1385,15 +1401,17 @@ class FlipperSession {
       return;
     }
 
-    _pendingRpc.remove(commandId);
-    _releaseTxGroup(commandId);
     final error = exceptionFromResponse(frame);
     if (error != null) {
       if (!errorCtrl.isClosed) errorCtrl.add(error);
-      pending.completeError(error);
-    } else {
-      pending.complete();
+      // With the frames of it that are still queued: the Flipper has given
+      // the command up, and would take one for the start of another.
+      _failPendingById(commandId, error);
+      return;
     }
+    _pendingRpc.remove(commandId);
+    _releaseTxGroup(commandId);
+    pending.complete();
   }
 
   void _onFrameParseError(Object error) {

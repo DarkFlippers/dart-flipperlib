@@ -272,8 +272,8 @@ void main() {
         expect(client.attempts, hasLength(2));
         expect(client.waits, hasLength(1));
         expect(errors, [
-          '[Storage] write "/ext/nfc/x.nfc" failed after its restart: '
-              'Bad state: BLE transport closed again',
+          '[Storage] write "/ext/nfc/x.nfc" failed after its restart, '
+              '1 of 4 frames sent: Bad state: BLE transport closed again',
         ]);
       },
     );
