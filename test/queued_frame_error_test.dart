@@ -139,7 +139,7 @@ void main() {
     );
 
     await expectLater(ask(), throwsA(isA<FlipperUnsentTimeoutException>()));
-    // Of the upload one frame went out, so it is not one that was never sent.
+    // Both of its frames went out, and no answer came.
     await expectLater(upload, throwsA(_sentAndUnanswered));
     await expectLater(ask(), throwsA(_sentAndUnanswered));
     await session.teardownLocked('test over');
