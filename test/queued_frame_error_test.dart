@@ -165,6 +165,26 @@ void main() {
     await session.teardownLocked('test over');
   });
 
+  test('nor was an upload whose first write hangs', () async {
+    final link = _Link(hold: 0);
+    final session = FlipperSession(_Client(link), _device);
+    await session.establishLocked();
+
+    final upload = session.callRpcFramesMulti(
+      (send) => Future.wait([
+        send(_write(hasNext: true)),
+        send(_write(hasNext: false)),
+      ], eagerError: true),
+      timeout: const Duration(milliseconds: 50),
+    );
+
+    await expectLater(upload, throwsA(_sentAndUnanswered));
+    expect(link.writes, 1, reason: 'the other frame never left the queue');
+
+    link.gate.complete();
+    await session.teardownLocked('test over');
+  });
+
   // The Flipper has the first frame, so the upload is not one it never saw,
   // though the last frame is still in the queue.
   test('an upload that times out halfway was not left unsent', () async {

@@ -125,17 +125,32 @@ extension FlipperSystemApi on FlipperClient {
   /// running, or ERROR_BUSY, and the caller still sees its link go away. This
   /// line is the only record that the device did not reboot; nothing above
   /// can report it without changing this method's shape. qUnleashed#120.
+  ///
+  /// It goes out between two pieces of a file being uploaded, because the
+  /// Flipper reboots at once whatever it is writing. The link is kept until it
+  /// has gone out: behind that upload it used to be dropped with the link, and
+  /// the Flipper never rebooted. qUnleashed#751.
   Future<void> reboot(RebootRequest request) async {
+    final sent = Completer<void>();
+    void settle() {
+      if (!sent.isCompleted) sent.complete();
+    }
+
     unawaited(
       callRpcFrames(
-        Main(systemRebootRequest: request),
-        timeout: const Duration(seconds: 5),
-        priority: FlipperRequestPriority.rightNow,
-      ).catchError((Object e) {
-        Log.warn('[System] reboot was not accepted: $e');
-        return <Main>[];
-      }),
+            Main(systemRebootRequest: request),
+            timeout: const Duration(seconds: 5),
+            priority: FlipperRequestPriority.rightNow,
+            interleavable: true,
+            onSent: settle,
+          )
+          .catchError((Object e) {
+            Log.warn('[System] reboot was not accepted: $e');
+            return <Main>[];
+          })
+          .whenComplete(settle),
     );
+    await sent.future;
     await Future<void>.delayed(const Duration(milliseconds: 250));
     await disconnect();
   }

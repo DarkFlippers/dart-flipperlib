@@ -25,6 +25,12 @@ Added:
   out of time in the queue, before any of it was sent. It says nothing about
   the Flipper, and the request can be made again.
 
+Fixed:
+
+- `reboot`, and `runUpdate` with it, while a file is being uploaded: the request
+  waited for the end of the file, and the link was let go before that. It goes
+  out between two pieces of the file now, and the link is kept until it has.
+
 Breaking:
 
 - `UpdateResponse_UpdateResultCode` numbers its values as the firmware sends

@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flipperlib/flipperlib.dart';
+import 'package:flipperlib/src/session/protocol.dart';
+import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'plain_link.dart';
 
 /// What a Flipper that refuses to reboot leaves behind.
 ///
@@ -45,8 +50,11 @@ class _RefusingClient extends FlipperClient {
 }
 
 /// Accepts, the way a Flipper that is about to reboot does: the reply never
-/// arrives and the request times out.
+/// arrives and the request times out. It goes out after [sentAfter].
 class _ObeyingClient extends FlipperClient {
+  _ObeyingClient([this.sentAfter = Duration.zero]);
+
+  final Duration sentAfter;
   bool disconnected = false;
 
   @override
@@ -59,12 +67,35 @@ class _ObeyingClient extends FlipperClient {
     bool retainFrames = true,
     bool interleavable = false,
     bool pipelined = true,
-  }) => Completer<List<Main>>().future;
+  }) {
+    Timer(sentAfter, () => onSent?.call());
+    return Completer<List<Main>>().future;
+  }
 
   @override
   Future<void> disconnect() async {
     disconnected = true;
   }
+}
+
+/// Records what it is asked for, and answers nothing.
+class _SilentLink extends PlainLink {
+  final _requests = FrameBuffer();
+  final asked = <Main_Content>[];
+
+  @override
+  Future<void> rawWrite(Uint8List bytes) async => asked.addAll([
+    for (final request in _requests.push(bytes).frames) request.whichContent(),
+  ]);
+}
+
+class _LinkedClient extends FlipperClient {
+  _LinkedClient(this._link);
+
+  final Transport _link;
+
+  @override
+  Future<Transport> openTransport(FlipperDevice device) async => _link;
 }
 
 void main() {
@@ -142,6 +173,53 @@ void main() {
       await client.reboot(request).timeout(const Duration(seconds: 2));
 
       expect(client.disconnected, isTrue);
+    });
+
+    test('keeps its link until the request has gone out', () async {
+      final client = _ObeyingClient(const Duration(milliseconds: 600));
+
+      final reboot = client.reboot(request);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(client.disconnected, isFalse);
+
+      await reboot;
+      expect(client.disconnected, isTrue);
+    });
+
+    // An upload holds the link to its end, and a firmware install can finish
+    // while the file manager is sending something else. qUnleashed#751.
+    test('is told in the middle of an upload', () async {
+      final link = _SilentLink();
+      final client = _LinkedClient(link);
+      await client.connect(
+        FlipperDevice(
+          id: 'usb:1',
+          name: 'Flipper Test',
+          link: FlipperLink.usb,
+          source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+        ),
+      );
+      final rebooted = Completer<void>();
+      final upload = client.callRpcFramesMulti((send) async {
+        await send(
+          Main(
+            hasNext: true,
+            storageWriteRequest: WriteRequest(path: '/ext/nfc/a.nfc'),
+          ),
+        );
+        await rebooted.future;
+      });
+      final ended = expectLater(upload, throwsA(anything));
+      await pumpEventQueue();
+
+      await client.reboot(request).timeout(const Duration(seconds: 2));
+
+      expect(link.asked, [
+        Main_Content.storageWriteRequest,
+        Main_Content.systemRebootRequest,
+      ]);
+      rebooted.complete();
+      await ended;
     });
 
     test('leaves nothing in the log', () async {

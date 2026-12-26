@@ -1071,6 +1071,7 @@ class FlipperSession {
     // Still in the queue with nothing of it gone out. A frame whose write
     // hangs has left the queue, and some of it may have reached the Flipper.
     if (_pendingRpc[commandId]?.started == false &&
+        active?.frame.commandId != commandId &&
         _requestQueue.any((r) => r.frame.commandId == commandId)) {
       Log.warn('[RPC] timeout before it was sent: $detailed');
       _failPendingById(commandId, FlipperUnsentTimeoutException(detailed));
