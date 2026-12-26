@@ -408,6 +408,12 @@ extension FlipperStorageApi on FlipperClient {
   /// reached the Flipper, and so whether the file being replaced is whole or
   /// a partial one is in its place: deleting would lose the first. When frames
   /// had been handed to the link, a warning says a partial file may be left.
+  ///
+  /// An error the Flipper answers with, such as a full card, ends the upload
+  /// there and then, and is what this throws unless [isCancelled] already
+  /// answers true. The file is not sent again. What is at [path] is not
+  /// deleted: when it is the open that was refused, the file that was to be
+  /// replaced is still whole. dart-flipperlib#52.
   Future<void> storageWriteChunked(
     String path,
     List<int> data, {
@@ -437,6 +443,9 @@ extension FlipperStorageApi on FlipperClient {
     // it (rpc_storage.c, `rpc_system_storage_free`).
     var framesSent = 0;
 
+    // The same for the attempt under way, none handed over included.
+    var attemptFrames = 0;
+
     Future<void> ping() => callRpcFrames(
       Main(systemPingRequest: PingRequest()),
       timeout: const Duration(seconds: 15),
@@ -465,6 +474,7 @@ extension FlipperStorageApi on FlipperClient {
     // Returns true when the upload was cancelled mid-stream (the firmware
     // still received a valid final frame and replied with its ACK).
     Future<bool> upload() async {
+      attemptFrames = 0;
       var cancelled = false;
       await callRpcFramesMulti(
         (sendFrame) async {
@@ -508,7 +518,7 @@ extension FlipperStorageApi on FlipperClient {
 
             offset = end;
             frameIndex++;
-            framesSent = frameIndex;
+            framesSent = attemptFrames = frameIndex;
             if (total > 0) onProgress?.call(offset / total);
             if (!hasNext) break;
 
@@ -561,11 +571,15 @@ extension FlipperStorageApi on FlipperClient {
         cancelled = await upload();
         break;
       } catch (e) {
+        // Not waited for: the frames before it can take the Flipper seconds,
+        // and the caller has its answer.
+        if (e is FlipperRpcException) unawaited(_closeRefusedWrite(path));
         throwIfCancelled(e);
         if (restarted || !isLinkDropError(e)) {
           Log.error(
             '[Storage] write "$path" failed'
-            '${restarted ? ' after its restart' : ''}: $e',
+            '${restarted ? ' after its restart' : ''}, $attemptFrames of '
+            '$totalFrames frames sent: $e',
           );
           rethrow;
         }
@@ -620,6 +634,27 @@ extension FlipperStorageApi on FlipperClient {
       return await Future.any([restored, cancelled.future]);
     } finally {
       poll.cancel();
+    }
+  }
+
+  // Best-effort end of a write the Flipper refused. A frame that was on its way
+  // when the refusal came opens the file once more, and the firmware keeps it
+  // open until the next storage command, which this is: every one of them ends
+  // an open write first (rpc_storage.c, `rpc_system_storage_reset_state`). An
+  // empty final frame would not do - with no write open it empties the file.
+  // Never throws.
+  Future<void> _closeRefusedWrite(String path) async {
+    try {
+      await storageTimestamp(
+        TimestampRequest(path: path),
+        priority: FlipperRequestPriority.rightNow,
+      );
+    } on FlipperRpcException {
+      // No such file, say. The write is closed whatever the answer is.
+    } catch (e) {
+      // The firmware closes the file with the session.
+      if (isLinkDropError(e)) return;
+      Log.warn('[Storage] could not close the refused write "$path": $e');
     }
   }
 

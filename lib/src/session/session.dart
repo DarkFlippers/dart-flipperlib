@@ -946,6 +946,13 @@ class FlipperSession {
     }
   }
 
+  /// Sends the frames [body] hands to `sendFrame` as one command, and answers
+  /// with what the Flipper sent back.
+  ///
+  /// A command can fail before its last frame is sent: the Flipper answers a
+  /// frame with an error, or the link drops. No frame is sent after that.
+  /// `sendFrame` fails with the command's error, and so does this call,
+  /// whatever [body] throws later. dart-flipperlib#52.
   Future<List<Main>> callRpcFramesMulti(
     Future<void> Function(Future<void> Function(Main frame) sendFrame) body, {
     Duration timeout = const Duration(seconds: 60),
@@ -982,6 +989,8 @@ class FlipperSession {
     }
 
     Future<void> sendFrame(Main frame) {
+      final failure = pending.error;
+      if (failure != null) return Future.error(failure);
       frame.commandId = commandId;
       if (trackedContent == Main_Content.notSet) {
         trackedContent = frame.whichContent();
@@ -1019,11 +1028,15 @@ class FlipperSession {
       try {
         await body(sendFrame);
       } catch (e) {
+        // What the command failed with comes before what the body made of it:
+        // a pacing ping can time out because of the refusal it waited behind.
+        final failure = pending.error;
+        if (failure != null && !identical(failure, e)) throw failure;
         _failPendingById(commandId, e);
         rethrow;
       }
 
-      if (!finalFrameSent) {
+      if (!finalFrameSent && pending.error == null) {
         final err = StateError(
           'Multi-frame body completed without sending a final frame '
           '(hasNext=false) for commandId=$commandId',
@@ -1234,7 +1247,12 @@ class FlipperSession {
         );
       }
 
-      if (frame.commandId != 0 && frame.hasNext) {
+      // Not for a command that failed while this frame was on the wire: its
+      // call may be over, and then nothing would let the group go.
+      final failed =
+          request.holdsTxUntilAnswer &&
+          !_pendingRpc.containsKey(frame.commandId);
+      if (frame.commandId != 0 && frame.hasNext && !failed) {
         _txGroupCommandId = frame.commandId;
       }
       for (final queued in batch) {
@@ -1357,16 +1375,26 @@ class FlipperSession {
     if (pending == null) {
       if (frame.commandStatus ==
           CommandStatus.ERROR_CONTINUOUS_COMMAND_INTERRUPTED) {
-        // Expected aftermath of a timed-out multi-frame command: the firmware
-        // closes the abandoned write stream when the next command arrives and
-        // reports it against the old (already failed) commandId.
+        // Expected aftermath of a multi-frame command that timed out or was
+        // refused: the firmware closes the abandoned write stream when the
+        // next command arrives and reports it against the old (already failed)
+        // commandId.
         Log.info(
           '[RPC] firmware closed interrupted stream cmdId=$commandId '
-          '(command already timed out locally)',
+          '(command already failed locally)',
         );
         return;
       }
-      Log.error('[RPC] rx unmatched frame cmdId=$commandId');
+      final line =
+          '[RPC] rx unmatched frame cmdId=$commandId '
+          'status=${frame.commandStatus.name}';
+      // An error is what the frames already sent get as well when a command is
+      // refused, and the refusal itself has been reported.
+      if (frame.commandStatus == CommandStatus.OK) {
+        Log.error(line);
+      } else {
+        Log.warn(line);
+      }
       return;
     }
 
@@ -1385,15 +1413,17 @@ class FlipperSession {
       return;
     }
 
-    _pendingRpc.remove(commandId);
-    _releaseTxGroup(commandId);
     final error = exceptionFromResponse(frame);
     if (error != null) {
       if (!errorCtrl.isClosed) errorCtrl.add(error);
-      pending.completeError(error);
-    } else {
-      pending.complete();
+      // With the frames of it that are still queued: the Flipper has given
+      // the command up, and would take one for the start of another.
+      _failPendingById(commandId, error);
+      return;
     }
+    _pendingRpc.remove(commandId);
+    _releaseTxGroup(commandId);
+    pending.complete();
   }
 
   void _onFrameParseError(Object error) {
