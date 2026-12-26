@@ -77,6 +77,11 @@ Main _write({required bool hasNext}) => Main(
     ..ensureFile().data = const [1, 2, 3],
 );
 
+final _sentAndUnanswered = allOf(
+  isA<TimeoutException>(),
+  isNot(isA<FlipperUnsentTimeoutException>()),
+);
+
 void main() {
   test('a frame that times out waiting to go out fails as a timeout, not as '
       'a link that dropped', () async {
@@ -101,7 +106,7 @@ void main() {
     await expectLater(
       upload,
       throwsA(
-        isA<TimeoutException>().having(
+        isA<FlipperUnsentTimeoutException>().having(
           client.isLinkDropError,
           'a link drop - so an upload restarted for it',
           isFalse,
@@ -112,7 +117,93 @@ void main() {
     // was sent, not in the queue, which is the case here.
     expect(link.writes, 1, reason: 'only the request holding the worker');
 
-    await expectLater(held, throwsA(isA<TimeoutException>()));
+    await expectLater(held, throwsA(_sentAndUnanswered));
+    await session.teardownLocked('test over');
+  });
+
+  test('a request says whether it was sent before its time ran out', () async {
+    final client = _Client(_Link());
+    final session = FlipperSession(client, _device);
+    await session.establishLocked();
+
+    // An upload that has begun keeps every other request in the queue.
+    final upload = session.callRpcFramesMulti((send) async {
+      await send(_write(hasNext: true));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await send(_write(hasNext: false));
+    }, timeout: const Duration(milliseconds: 150));
+    await pumpEventQueue();
+    Future<void> ask() => session.callRpcFrames(
+      Main(systemPingRequest: PingRequest()),
+      timeout: const Duration(milliseconds: 50),
+    );
+
+    await expectLater(ask(), throwsA(isA<FlipperUnsentTimeoutException>()));
+    // Both of its frames went out, and no answer came.
+    await expectLater(upload, throwsA(_sentAndUnanswered));
+    await expectLater(ask(), throwsA(_sentAndUnanswered));
+    await session.teardownLocked('test over');
+  });
+
+  // Part of it may have reached the Flipper, so it must not be asked again as
+  // if nothing had.
+  test('a request whose write hangs was not left unsent', () async {
+    final link = _Link(hold: 0);
+    final session = FlipperSession(_Client(link), _device);
+    await session.establishLocked();
+
+    await expectLater(
+      session.callRpcFrames(
+        Main(systemPingRequest: PingRequest()),
+        timeout: const Duration(milliseconds: 50),
+      ),
+      throwsA(_sentAndUnanswered),
+    );
+    expect(link.writes, 1);
+
+    link.gate.complete();
+    await session.teardownLocked('test over');
+  });
+
+  test('nor was an upload whose first write hangs', () async {
+    final link = _Link(hold: 0);
+    final session = FlipperSession(_Client(link), _device);
+    await session.establishLocked();
+
+    final upload = session.callRpcFramesMulti(
+      (send) => Future.wait([
+        send(_write(hasNext: true)),
+        send(_write(hasNext: false)),
+      ], eagerError: true),
+      timeout: const Duration(milliseconds: 50),
+    );
+
+    await expectLater(upload, throwsA(_sentAndUnanswered));
+    expect(link.writes, 1, reason: 'the other frame never left the queue');
+
+    link.gate.complete();
+    await session.teardownLocked('test over');
+  });
+
+  // The Flipper has the first frame, so the upload is not one it never saw,
+  // though the last frame is still in the queue.
+  test('an upload that times out halfway was not left unsent', () async {
+    final link = _Link(hold: 1);
+    final session = FlipperSession(_Client(link), _device);
+    await session.establishLocked();
+
+    final upload = session.callRpcFramesMulti((send) async {
+      await send(_write(hasNext: true));
+      await Future.wait([
+        send(_write(hasNext: true)),
+        send(_write(hasNext: false)),
+      ], eagerError: true);
+    }, timeout: const Duration(milliseconds: 50));
+
+    await expectLater(upload, throwsA(_sentAndUnanswered));
+    expect(link.writes, 2, reason: 'the last frame never left the queue');
+
+    link.gate.complete();
     await session.teardownLocked('test over');
   });
 

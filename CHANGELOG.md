@@ -17,6 +17,13 @@ Added:
   may still log a failure of its own.
 - `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
   plugged in any more.
+- `storageWriteChunked` takes `persistent`, for a file that takes longer than
+  the link usually lasts: it is sent again after every drop, not once, until
+  three restarts in a row have got no further than an attempt before them.
+  `onRestart` is called for each.
+- `FlipperUnsentTimeoutException`, a `TimeoutException` for a request that ran
+  out of time in the queue, before any of it was sent. It says nothing about
+  the Flipper, and the request can be made again.
 
 Breaking:
 
@@ -29,6 +36,9 @@ Breaking:
 
 Fixed:
 
+- `reboot`, and `runUpdate` with it, while a file is being uploaded: the request
+  waited for the end of the file, and the link was let go before that. It goes
+  out between two pieces of the file now, and the link is kept until it has.
 - USB on desktop: a switch to RPC no longer jams a Flipper whose firmware
   leaves data that comes with no shell unread until a replug. The CLI nudge
   sends nothing while DTR is low, takes only the new shell's prompt as the

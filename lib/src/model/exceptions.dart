@@ -1,3 +1,5 @@
+import 'dart:async' show TimeoutException;
+
 import '../proto/generated/flipper.pb.dart';
 import 'update_refusal.dart';
 
@@ -9,6 +11,15 @@ class FlipperUnsupportedModeError extends StateError {
 /// the channel closes.
 class FlipperCliBusyError extends StateError {
   FlipperCliBusyError() : super('RPC switch blocked: CLI session is active');
+}
+
+/// A request that ran out of time before any of it was sent, because it waited
+/// behind others: a file being uploaded holds the link for as long as it takes.
+///
+/// The Flipper has not seen it, so this says nothing about whether the Flipper
+/// answers, and the request can be made again without doing anything twice.
+class FlipperUnsentTimeoutException extends TimeoutException {
+  FlipperUnsentTimeoutException(String super.message);
 }
 
 /// Thrown by storageWriteChunked when the caller cancels the upload.
