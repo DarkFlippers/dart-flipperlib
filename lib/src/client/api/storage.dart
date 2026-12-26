@@ -571,7 +571,9 @@ extension FlipperStorageApi on FlipperClient {
         cancelled = await upload();
         break;
       } catch (e) {
-        if (e is FlipperRpcException) await _closeRefusedWrite(path);
+        // Not waited for: the frames before it can take the Flipper seconds,
+        // and the caller has its answer.
+        if (e is FlipperRpcException) unawaited(_closeRefusedWrite(path));
         throwIfCancelled(e);
         if (restarted || !isLinkDropError(e)) {
           Log.error(
@@ -640,6 +642,7 @@ extension FlipperStorageApi on FlipperClient {
   // open until the next storage command, which this is: every one of them ends
   // an open write first (rpc_storage.c, `rpc_system_storage_reset_state`). An
   // empty final frame would not do - with no write open it empties the file.
+  // Never throws.
   Future<void> _closeRefusedWrite(String path) async {
     try {
       await storageTimestamp(
@@ -649,6 +652,8 @@ extension FlipperStorageApi on FlipperClient {
     } on FlipperRpcException {
       // No such file, say. The write is closed whatever the answer is.
     } catch (e) {
+      // The firmware closes the file with the session.
+      if (isLinkDropError(e)) return;
       Log.warn('[Storage] could not close the refused write "$path": $e');
     }
   }

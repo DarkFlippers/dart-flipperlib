@@ -1247,8 +1247,8 @@ class FlipperSession {
         );
       }
 
-      // Not for a command that failed while this frame was on the wire: it
-      // sends no more, and nothing would let the group go.
+      // Not for a command that failed while this frame was on the wire: its
+      // call may be over, and then nothing would let the group go.
       final failed =
           request.holdsTxUntilAnswer &&
           !_pendingRpc.containsKey(frame.commandId);
@@ -1385,10 +1385,16 @@ class FlipperSession {
         );
         return;
       }
-      Log.error(
-        '[RPC] rx unmatched frame cmdId=$commandId '
-        'status=${frame.commandStatus.name}',
-      );
+      final line =
+          '[RPC] rx unmatched frame cmdId=$commandId '
+          'status=${frame.commandStatus.name}';
+      // An error is what the frames already sent get as well when a command is
+      // refused, and the refusal itself has been reported.
+      if (frame.commandStatus == CommandStatus.OK) {
+        Log.error(line);
+      } else {
+        Log.warn(line);
+      }
       return;
     }
 

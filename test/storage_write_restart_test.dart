@@ -46,10 +46,11 @@ class _Flipper extends FlipperClient {
   /// attempt went out.
   final int dropAtFrame;
 
-  /// The same for every attempt after the first, when it is another frame.
+  /// The same for every attempt after the first. Null is [dropAtFrame] again.
   final int? laterDropAtFrame;
 
-  /// What it throws [dropAtFrame] frames into every attempt after the first.
+  /// What it throws [laterDropAtFrame] frames into every attempt after the
+  /// first.
   /// Null means the restart succeeds.
   final Object? failLaterWith;
 

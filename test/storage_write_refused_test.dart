@@ -45,6 +45,7 @@ class _RefusingLink extends PlainLink {
     this.refusals = 1000,
     this.refusalIsLate = false,
     this.answersPings = true,
+    this.answersTimestamps = true,
     this.onRefused,
   });
 
@@ -60,6 +61,8 @@ class _RefusingLink extends PlainLink {
   final bool refusalIsLate;
 
   final bool answersPings;
+
+  final bool answersTimestamps;
 
   final void Function()? onRefused;
 
@@ -112,6 +115,7 @@ class _RefusingLink extends PlainLink {
         _answer(Main(commandId: id, empty: Empty()));
       } else if (request.hasStorageTimestampRequest()) {
         writing = false;
+        if (!answersTimestamps) continue;
         _answer(
           Main(
             commandId: id,
@@ -211,10 +215,57 @@ void main() {
       throwsA(isA<FlipperRpcStorageInternalException>()),
     );
 
+    await pumpEventQueue();
     expect(link.writes, hasLength(4), reason: 'one frame was on its way');
     expect(link.writing, isFalse);
     expect(link.writes.every((frame) => frame.hasNext), isTrue);
   });
+
+  test('a frame refused after the refusal is not another error', () async {
+    final link = _RefusingLink(refusalIsLate: true);
+    final client = await connected(link);
+
+    await expectLater(
+      client.storageWriteChunked(_path, _file),
+      throwsA(isA<FlipperRpcStorageInternalException>()),
+    );
+    await pumpEventQueue();
+
+    expect(link.writes, hasLength(4));
+    expect(
+      said,
+      contains(
+        allOf(
+          startsWith('warning: [RPC] rx unmatched frame cmdId='),
+          endsWith(' status=ERROR_STORAGE_INTERNAL'),
+        ),
+      ),
+    );
+    expect(said.where((line) => line.startsWith('error: ')), hasLength(1));
+  });
+
+  test(
+    'a link that drops while the write is closed is not a warning',
+    () async {
+      late final _RefusingLink link;
+      link = _RefusingLink(
+        onRefused: () => scheduleMicrotask(
+          () => link.onTransportFault(FlipperTransportError('USB port gone')),
+        ),
+        answersTimestamps: false,
+      );
+      final client = await connected(link);
+
+      await expectLater(
+        client.storageWriteChunked(_path, _file),
+        throwsA(isA<FlipperRpcStorageInternalException>()),
+      );
+      await client.disconnect();
+      await pumpEventQueue();
+
+      expect(said.where((line) => line.contains('could not close')), isEmpty);
+    },
+  );
 
   test('stops at a refusal read while it waited for a ping', () async {
     final link = _RefusingLink(refuseFrom: 16, refusalIsLate: true);
