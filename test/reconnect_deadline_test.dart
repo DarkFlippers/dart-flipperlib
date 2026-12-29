@@ -541,9 +541,9 @@ void main() {
       await transport.close();
     });
 
-    // The connection owner is whichever transport took the platform link
-    // last, so while one session is still waiting to dial it can be the other
-    // Flipper's live link. An abort for the first used to disconnect that one.
+    // While one session is still waiting to dial, the only link there is can be
+    // the other Flipper's live one. An abort for the first used to disconnect
+    // that one.
     //
     // The other Flipper's id is the shape Apple platforms give, upper case,
     // and the abort names it the way a session does, in canonical form: the

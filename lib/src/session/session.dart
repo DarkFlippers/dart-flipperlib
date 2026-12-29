@@ -342,12 +342,10 @@ class FlipperSession {
     // reaches no radio. ERROR_DECODE, an RX desync and an error on the byte
     // stream schedule this with the transport still open, and there the close
     // can reach the radio - but only for this Flipper. On BLE the disconnect is
-    // addressed to this Flipper's id, and goes out only while this transport is
-    // still the connection owner, whichever transport dialled last; once
-    // another has dialled since this one's - one ahead on the chain, or the
-    // other Flipper's at any time - it sends none (dart-flipperlib#45). A USB
-    // close is this port's alone. Leaving the registry is the facade's, and is
-    // done in chain order, by this recovery once the chain gets to it.
+    // addressed to this Flipper's id, and is not sent once a newer transport
+    // for the same Flipper has the link. A USB close is this port's alone.
+    // Leaving the registry is the facade's, and is done in chain order, by this
+    // recovery once the chain gets to it.
     final deadline = LinkDeadline(
       _client.reconnectWindow,
       'Reconnect to ${device.name} did not finish within '
