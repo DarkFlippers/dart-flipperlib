@@ -76,6 +76,33 @@ void main() {
     expect(ops.disconnected, ['b']);
   });
 
+  test('an abort for a Flipper whose link dropped sends nothing', () async {
+    final ops = _Ops();
+    await _opened('b', ops);
+
+    ops.drop('b');
+    UniversalBleTransportBase.abortPendingConnect('b');
+
+    expect(ops.disconnected, isEmpty);
+  });
+
+  test('a setup that fails after a newer transport took the link leaves it '
+      'alone', () async {
+    final ops = _Ops();
+    final answer = ops.holdDiscovery = Completer<void>();
+    final first = _transport('b', ops).configure();
+    // Listened to before it fails, or the failure is an unhandled one.
+    final failed = expectLater(first, throwsStateError);
+    await pumpEventQueue();
+    ops.holdDiscovery = null;
+    await _transport('b', ops).configure();
+
+    answer.completeError(StateError('discovery failed'));
+
+    await failed;
+    expect(ops.disconnected, isEmpty);
+  });
+
   group('a dial still in progress', () {
     test('is not replaced by a dial to another Flipper', () async {
       final ops = _Ops();
@@ -159,6 +186,9 @@ class _Ops implements BleOps {
   /// What a dial to an id waits for before it succeeds.
   final holdDialsTo = <String, Completer<void>>{};
 
+  /// What a service discovery waits for, whichever Flipper it is for.
+  Completer<void>? holdDiscovery;
+
   /// The ids the platform was told to disconnect, in order.
   final disconnected = <String>[];
 
@@ -187,6 +217,11 @@ class _Ops implements BleOps {
   @override
   Future<void> disconnect(String deviceId) async {
     disconnected.add(deviceId);
+    drop(deviceId);
+  }
+
+  /// The link to [deviceId] ends, whoever ended it.
+  void drop(String deviceId) {
     if (_up.remove(deviceId)) _connectionChange?.call(deviceId, false, null);
   }
 
@@ -200,9 +235,10 @@ class _Ops implements BleOps {
   Future<int> requestMtu(String deviceId, int mtu) async => 185;
 
   @override
-  Future<List<BleService>> discoverServices(String deviceId) async => [
-    BleService(flipperBleServiceUuid, allFlipperChars()),
-  ];
+  Future<List<BleService>> discoverServices(String deviceId) async {
+    await holdDiscovery?.future;
+    return [BleService(flipperBleServiceUuid, allFlipperChars())];
+  }
 
   /// 1024 as the overflow credit, and a live session as the rpcStatus.
   @override
