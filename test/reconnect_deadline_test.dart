@@ -541,21 +541,16 @@ void main() {
       await transport.close();
     });
 
-    // The connection owner is whichever transport took the platform link
-    // last, so while one session is still waiting to dial it can be the other
-    // Flipper's live link. An abort for the first used to disconnect that one.
+    // An abort for one session must not reach the other Flipper's live link. It
+    // did while an abort named no Flipper and went to the last one dialled.
     //
     // The other Flipper's id is the shape Apple platforms give, upper case,
     // and the abort names it the way a session does, in canonical form: the
-    // check has to compare the canonical ids, or the control below finds
-    // nothing.
+    // lookup has to go by the canonical id, or the control below finds nothing.
     _fakeTimeTest('leaves another Flipper\'s link alone', () async {
       const appleId = 'A1B2C3D4-0000-4000-8000-00000000000B';
       final ops = _Ops(pairingRead: _PairingRead.answers);
-      final other = TestBleTransport(
-        BleDiscoveredDevice(uble.BleDevice(deviceId: appleId, name: 'B')),
-        ops,
-      );
+      final other = TestBleTransport(testFlipperDevice(appleId), ops);
       await other.configureConnected(canonicalBleDeviceId(appleId));
       await other.open();
 
@@ -563,7 +558,7 @@ void main() {
       expect(ops.disconnects, 0);
 
       // The control: the same call for its own device does reach it, so the
-      // zero above is the device check and not an abort that reaches nothing.
+      // zero above is the lookup by id and not an abort that reaches nothing.
       UniversalBleTransportBase.abortPendingConnect(
         canonicalBleDeviceId(appleId),
       );

@@ -17,10 +17,11 @@
 // `ble_mtu_settle_test.dart`, two plus `noSuchMethod` for
 // `ble_services_missing_test.dart`, the whole encrypted setup with a read
 // counter for `ble_overflow_single_read_test.dart`, dials and a link that
-// drops in the encrypted setup for `reconnect_deadline_test.dart` - and
-// `noSuchMethod` has to be declared on the class that leaves members
-// unimplemented, so a mixin cannot supply it. One fake configurable for four
-// unrelated paths would be worse than four honest ones.
+// drops in the encrypted setup for `reconnect_deadline_test.dart`, several
+// Flippers at once for `ble_link_ownership_test.dart` - and `noSuchMethod` has
+// to be declared on the class that leaves members unimplemented, so a mixin
+// cannot supply it. One fake configurable for unrelated paths would be worse
+// than an honest one for each.
 //
 // `ble_mtu_settle_test.dart`'s own `_char(uuid, {write, notify})` also stays
 // where it is: its per-flag precision is the subject under test there, and
@@ -49,9 +50,9 @@ List<BleChar> allFlipperChars() => [
   flipperChar(UniversalBleTransportBase.rpcStatusCharUuid),
 ];
 
-/// The device every one of these tests connects to.
-BleDiscoveredDevice testFlipperDevice() =>
-    BleDiscoveredDevice(uble.BleDevice(deviceId: 'dev', name: 'Flipper'));
+/// The device these tests connect to, or one of several.
+BleDiscoveredDevice testFlipperDevice([String id = 'dev']) =>
+    BleDiscoveredDevice(uble.BleDevice(deviceId: id, name: 'Flipper'));
 
 /// A concrete [UniversalBleTransportBase], which is abstract only because
 /// `openTransport` is per platform.

@@ -14,9 +14,7 @@
 // the only readable characteristic left is overflow. So that read *is* the
 // session's one read, and step 4 reuses its value.
 //
-// Nothing else in the suite reaches `_openEncryptedSetup`:
-// `ble_services_missing_test.dart` and `ble_mtu_settle_test.dart` both stop at
-// `configureConnected`, whose fake answers two calls and throws on the rest.
+// Other tests reach `_openEncryptedSetup` too, but none of them counts reads.
 // A review found the two-read path by reading, not by running, which is why
 // the count is asserted here rather than left to the comment.
 import 'dart:typed_data';
@@ -101,11 +99,8 @@ class _CountingOps implements BleOps {
 Future<_CountingOps> _runSetup(List<BleChar> chars) async {
   final ops = _CountingOps([BleService(flipperBleServiceUuid, chars)]);
   final transport = TestBleTransport(testFlipperDevice(), ops);
-  // `open()` starts a sender that parks on a signal nothing completes, and
-  // sets the static `_connectionOwner`. Neither is reset by anything in this
-  // package - there is no `flutter_test_config.dart` here - so without this a
-  // later BLE test takes the `!identical(_connectionOwner, this)` arm and
-  // passes or fails on a stale transport rather than on what it names.
+  // `open()` starts a sender that parks on a signal nothing completes. Closing
+  // the transport ends it.
   addTearDown(transport.close);
   await transport.configureConnected('dev');
   await transport.open();

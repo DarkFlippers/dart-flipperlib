@@ -36,6 +36,10 @@ Breaking:
 
 Fixed:
 
+- With two Flippers connected over Bluetooth, disconnecting the one that
+  connected first ends its link. It was shown as disconnected, and the system
+  kept the link. A connect to another Flipper was enough for that, also one that
+  failed. A disconnect that the system does not confirm is a warning now.
 - `reboot`, and `runUpdate` with it, while a file is being uploaded: the request
   waited for the end of the file, and the link was let go before that. It goes
   out between two pieces of the file now, and the link is kept until it has.
