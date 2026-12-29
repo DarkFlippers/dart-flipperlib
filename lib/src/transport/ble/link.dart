@@ -369,8 +369,7 @@ abstract class UniversalBleTransportBase extends Transport {
       // the platform link must be released here or it leaks as a ghost
       // connection.
       if (!_replaced) {
-        _letGoOfLink();
-        _link = BleLinkState.disconnected;
+        _markBleDisconnected();
         unawaited(
           _ops.disconnect(deviceId).catchError((Object e) {
             Log.error('[BLE] cleanup disconnect failed: $e');

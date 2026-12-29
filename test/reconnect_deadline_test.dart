@@ -550,10 +550,7 @@ void main() {
     _fakeTimeTest('leaves another Flipper\'s link alone', () async {
       const appleId = 'A1B2C3D4-0000-4000-8000-00000000000B';
       final ops = _Ops(pairingRead: _PairingRead.answers);
-      final other = TestBleTransport(
-        BleDiscoveredDevice(uble.BleDevice(deviceId: appleId, name: 'B')),
-        ops,
-      );
+      final other = TestBleTransport(testFlipperDevice(appleId), ops);
       await other.configureConnected(canonicalBleDeviceId(appleId));
       await other.open();
 

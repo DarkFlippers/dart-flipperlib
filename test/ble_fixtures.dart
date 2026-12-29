@@ -50,9 +50,9 @@ List<BleChar> allFlipperChars() => [
   flipperChar(UniversalBleTransportBase.rpcStatusCharUuid),
 ];
 
-/// The device every one of these tests connects to.
-BleDiscoveredDevice testFlipperDevice() =>
-    BleDiscoveredDevice(uble.BleDevice(deviceId: 'dev', name: 'Flipper'));
+/// The device these tests connect to, or one of several.
+BleDiscoveredDevice testFlipperDevice([String id = 'dev']) =>
+    BleDiscoveredDevice(uble.BleDevice(deviceId: id, name: 'Flipper'));
 
 /// A concrete [UniversalBleTransportBase], which is abstract only because
 /// `openTransport` is per platform.

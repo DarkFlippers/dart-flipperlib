@@ -8,7 +8,6 @@ import 'package:flipperlib/src/transport/ble/link.dart';
 import 'package:flipperlib/src/transport/ble/ops.dart';
 import 'package:flipperlib/src/transport/transport.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:universal_ble/universal_ble.dart' as uble;
 
 import 'ble_fixtures.dart';
 
@@ -135,9 +134,10 @@ void main() {
       'alone', () async {
     final ops = _Ops();
     final answer = ops.holdDiscovery = Completer<void>();
-    final first = _transport('b', ops).configure();
-    // Listened to before it fails, or the failure is an unhandled one.
-    final failed = expectLater(first, throwsStateError);
+    final failed = expectLater(
+      _transport('b', ops).configure(),
+      throwsStateError,
+    );
     await pumpEventQueue();
     ops.holdDiscovery = null;
     await _transport('b', ops).configure();
@@ -217,18 +217,15 @@ void main() {
   });
 }
 
-BleDiscoveredDevice _discovered(String id) =>
-    BleDiscoveredDevice(uble.BleDevice(deviceId: id, name: 'Flipper $id'));
-
 FlipperDevice _flipper(String id) => FlipperDevice(
   id: id,
   name: 'Flipper $id',
   link: FlipperLink.ble,
-  source: _discovered(id),
+  source: testFlipperDevice(id),
 );
 
 TestBleTransport _transport(String id, _Ops ops) =>
-    TestBleTransport(_discovered(id), ops);
+    TestBleTransport(testFlipperDevice(id), ops);
 
 /// A transport for [id] that is connected and has its session open.
 Future<TestBleTransport> _opened(String id, _Ops ops) async {
