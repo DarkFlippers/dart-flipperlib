@@ -65,9 +65,8 @@ abstract class UniversalBleTransportBase extends Transport {
   // a newer one for the same Flipper replaced must not disconnect it: that
   // would cut the newer one's link.
   //
-  // Per device, because several Flippers can be connected at once. One owner
-  // for all of them was whichever was dialled last, and closing any other sent
-  // no disconnect: the app showed it as gone and the system kept its link. #45
+  // Per device, because several Flippers can be connected at once.
+  // dart-flipperlib#45.
   static final Map<String, UniversalBleTransportBase> _ownerByDevice = {};
 
   void _takeLink() => _ownerByDevice[_device.id] = this;
@@ -140,9 +139,6 @@ abstract class UniversalBleTransportBase extends Transport {
   // caller's part ([FlipperSession.abortConnectInFlight]). Lets a disconnect
   // during the connect window unwind the attempt at once, and ends an
   // automatic reconnect or a connect by address that ran out of time.
-  //
-  // Only that device's: with two sessions, an abort meant for one must not
-  // disconnect the other.
   static void abortPendingConnect(String deviceId) =>
       _ownerByDevice[deviceId]?._abortConnect();
 
@@ -335,9 +331,8 @@ abstract class UniversalBleTransportBase extends Transport {
     // platforms also dismissing the PIN dialog. A stuck/unreachable attempt is
     // unwound by a disconnect during the connect window (dialog Cancel ->
     // abortPendingConnect), by an automatic reconnect's deadline or a
-    // connect by address's bound (the same abort), or by a newer attempt
-    // superseding this one. A genuine platform connect failure still throws
-    // out of the await below.
+    // connect by address's bound (the same abort). A genuine platform connect
+    // failure still throws out of the await below.
     final connectFuture = _ops.connect(deviceId);
     // If the abort wins the race, the connect future is left to settle on its
     // own (_abortConnect already cancelled it on the platform side); swallow its
@@ -352,8 +347,8 @@ abstract class UniversalBleTransportBase extends Transport {
       ]);
       if (aborted) throw FlipperTransportError('BLE connect aborted');
     } catch (_) {
-      // No link came up, and nobody will close() a transport that was never
-      // handed over.
+      // Nobody will close() a transport that was never handed over, so it lets
+      // go here, or an older one for this Flipper would count as replaced.
       _letGoOfLink();
       rethrow;
     } finally {
@@ -1034,9 +1029,8 @@ abstract class UniversalBleTransportBase extends Transport {
     // controller gives up before the PIN is entered). onTransportFault would
     // close the transport IRREVERSIBLY (bytesStream closed, isActive=false), so
     // it must not run here: just mark the link down and wake the setup awaits so
-    // open() can reconnect and retry. Keep the link's ownership and callbacks
-    // intact so a user Cancel still routes through _abortConnect and the
-    // reconnect can reuse them.
+    // open() can reconnect and retry. Keep the link's ownership, so a user
+    // Cancel before the redial still reaches _abortConnect.
     if (_inPairingLoop && !wasDisconnecting) {
       _link = BleLinkState.disconnected;
       _rpcSessionActive = false;
@@ -1498,7 +1492,9 @@ abstract class UniversalBleTransportBase extends Transport {
     _link = BleLinkState.disconnecting;
     final disconnectSignal = _disconnectSignal = Completer<void>();
     final state = await _ops.getConnectionState(_device.id);
-    if (state == BleConnState.disconnected) {
+    // Asked again after the wait: a session that ended off the client's chain
+    // closes this while the chain may already be dialling the same Flipper.
+    if (_replaced || state == BleConnState.disconnected) {
       _markBleDisconnected();
       _clearBleCallbacks();
       return;
@@ -1515,11 +1511,13 @@ abstract class UniversalBleTransportBase extends Transport {
       disconnectSignal,
       const Duration(seconds: 5),
     );
-    Log.info(
-      confirmed
-          ? '[BLE] disconnected'
-          : '[BLE] disconnect event not confirmed within 5s',
-    );
+    if (confirmed) {
+      Log.info('[BLE] disconnected');
+    } else {
+      // Kept, unlike the line above: the app shows this Flipper as gone, and
+      // nothing else says that the system may not have let go of it.
+      Log.warn('[BLE] disconnect not confirmed; the system may hold the link');
+    }
     _markBleDisconnected();
     _clearBleCallbacks();
   }

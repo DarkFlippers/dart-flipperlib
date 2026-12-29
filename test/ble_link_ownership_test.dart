@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flipperlib/flipperlib.dart';
 import 'package:flipperlib/src/transport/ble/gatt.dart';
 import 'package:flipperlib/src/transport/ble/link.dart';
@@ -64,8 +65,29 @@ void main() {
     await newer.close();
   });
 
-  test('a newer dial to the same Flipper that failed hands the link '
-      'back', () async {
+  // The session of a Flipper whose recovery waited too long in the queue is
+  // ended off it, so the queue can come free and dial that Flipper in the
+  // middle of the close.
+  test('a transport replaced while it closes leaves the link to the newer '
+      'one', () async {
+    final ops = _Ops();
+    final older = await _opened('b', ops);
+    final answer = ops.holdState = Completer<void>();
+    final closing = older.close();
+    await pumpEventQueue();
+    ops.holdState = null;
+    final newer = await _opened('b', ops);
+
+    answer.complete();
+    await closing;
+
+    expect(ops.disconnected, isEmpty);
+    expect(newer.isActive, isTrue);
+    await newer.close();
+  });
+
+  test('a newer dial to the same Flipper that failed leaves the disconnect to '
+      'the older one', () async {
     final ops = _Ops();
     final connected = await _opened('b', ops);
 
@@ -74,6 +96,29 @@ void main() {
     await connected.close();
 
     expect(ops.disconnected, ['b']);
+  });
+
+  // The app shows the Flipper as gone either way, so the log is the only place
+  // that can say the system may still hold the link. The host keeps warnings
+  // in a release, and nothing below them.
+  test('a disconnect the platform does not confirm is a warning', () {
+    fakeAsync((time) {
+      final warnings = <String>[];
+      Log.sink = (level, message) {
+        if (level == FlipperLogLevel.warning) warnings.add(message);
+      };
+      addTearDown(() => Log.sink = null);
+      final ops = _Ops()..reportsDisconnects = false;
+      late final TestBleTransport transport;
+      unawaited(_opened('b', ops).then((opened) => transport = opened));
+      time.flushMicrotasks();
+
+      unawaited(transport.close());
+      time.elapse(const Duration(seconds: 5));
+
+      expect(ops.disconnected, ['b']);
+      expect(warnings, [contains('disconnect not confirmed')]);
+    });
   });
 
   test('an abort for a Flipper whose link dropped sends nothing', () async {
@@ -103,7 +148,40 @@ void main() {
     expect(ops.disconnected, isEmpty);
   });
 
+  test('a setup that fails releases the link, and lets go of it', () async {
+    final ops = _Ops();
+    final answer = ops.holdDiscovery = Completer<void>();
+    final failed = expectLater(
+      _transport('b', ops).configure(),
+      throwsStateError,
+    );
+    await pumpEventQueue();
+
+    answer.completeError(StateError('discovery failed'));
+
+    await failed;
+    expect(ops.disconnected, ['b']);
+    UniversalBleTransportBase.abortPendingConnect('b');
+    expect(ops.disconnected, ['b'], reason: 'nobody has the link any more');
+  });
+
   group('a dial still in progress', () {
+    test('that is aborted ends, and lets go of the link', () async {
+      final ops = _Ops();
+      ops.holdDialsTo['b'] = Completer<void>();
+      final ended = expectLater(
+        _transport('b', ops).configure(),
+        throwsA(isA<FlipperTransportError>()),
+      );
+
+      UniversalBleTransportBase.abortPendingConnect('b');
+
+      await ended;
+      expect(ops.disconnected, ['b']);
+      UniversalBleTransportBase.abortPendingConnect('b');
+      expect(ops.disconnected, ['b'], reason: 'nobody has the link any more');
+    });
+
     test('is not replaced by a dial to another Flipper', () async {
       final ops = _Ops();
       final answer = ops.holdDialsTo['b'] = Completer<void>();
@@ -177,8 +255,9 @@ class _Client extends FlipperClient {
 
 /// Any number of Flippers in range, each answering the whole setup.
 ///
-/// A disconnect is reported to the transport at once, as a platform does, or
-/// every close would wait out its confirmation.
+/// A disconnect is reported to the transport at once, unless
+/// [reportsDisconnects] is off: without the report a close waits five seconds
+/// for it.
 class _Ops implements BleOps {
   /// The ids whose dial fails.
   final failDialsTo = <String>{};
@@ -188,6 +267,12 @@ class _Ops implements BleOps {
 
   /// What a service discovery waits for, whichever Flipper it is for.
   Completer<void>? holdDiscovery;
+
+  /// What the platform waits for before it says whether a link is up.
+  Completer<void>? holdState;
+
+  /// Whether the platform says that a link it was told to disconnect is down.
+  bool reportsDisconnects = true;
 
   /// The ids the platform was told to disconnect, in order.
   final disconnected = <String>[];
@@ -217,7 +302,7 @@ class _Ops implements BleOps {
   @override
   Future<void> disconnect(String deviceId) async {
     disconnected.add(deviceId);
-    drop(deviceId);
+    if (reportsDisconnects) drop(deviceId);
   }
 
   /// The link to [deviceId] ends, whoever ended it.
@@ -226,10 +311,12 @@ class _Ops implements BleOps {
   }
 
   @override
-  Future<BleConnState?> getConnectionState(String deviceId) async =>
-      _up.contains(deviceId)
-      ? BleConnState.connected
-      : BleConnState.disconnected;
+  Future<BleConnState?> getConnectionState(String deviceId) async {
+    await holdState?.future;
+    return _up.contains(deviceId)
+        ? BleConnState.connected
+        : BleConnState.disconnected;
+  }
 
   @override
   Future<int> requestMtu(String deviceId, int mtu) async => 185;

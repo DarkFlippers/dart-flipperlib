@@ -101,11 +101,8 @@ class _CountingOps implements BleOps {
 Future<_CountingOps> _runSetup(List<BleChar> chars) async {
   final ops = _CountingOps([BleService(flipperBleServiceUuid, chars)]);
   final transport = TestBleTransport(testFlipperDevice(), ops);
-  // `open()` starts a sender that parks on a signal nothing completes, and
-  // sets the static `_connectionOwner`. Neither is reset by anything in this
-  // package - there is no `flutter_test_config.dart` here - so without this a
-  // later BLE test takes the `!identical(_connectionOwner, this)` arm and
-  // passes or fails on a stale transport rather than on what it names.
+  // `open()` starts a sender that parks on a signal nothing completes. Closing
+  // the transport ends it.
   addTearDown(transport.close);
   await transport.configureConnected('dev');
   await transport.open();
