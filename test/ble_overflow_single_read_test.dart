@@ -14,9 +14,7 @@
 // the only readable characteristic left is overflow. So that read *is* the
 // session's one read, and step 4 reuses its value.
 //
-// Nothing else in the suite reaches `_openEncryptedSetup`:
-// `ble_services_missing_test.dart` and `ble_mtu_settle_test.dart` both stop at
-// `configureConnected`, whose fake answers two calls and throws on the rest.
+// Other tests reach `_openEncryptedSetup` too, but none of them counts reads.
 // A review found the two-read path by reading, not by running, which is why
 // the count is asserted here rather than left to the comment.
 import 'dart:typed_data';

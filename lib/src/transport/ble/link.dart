@@ -86,9 +86,9 @@ abstract class UniversalBleTransportBase extends Transport {
   // universal_ble exposes exactly one process-global slot per callback, but
   // multi-session holds several BLE links at once. This static dispatcher
   // owns the global slot and routes each event to the live transport of that
-  // device; a transport registers when it takes the link and unregisters when
-  // its link dies. The slot itself is never nulled — with no registered
-  // transport the dispatch is a no-op.
+  // device; a transport registers when it opens, and again before each redial
+  // of the PIN-entry loop, and unregisters when its link dies. The slot itself
+  // is never nulled — with no registered transport the dispatch is a no-op.
   static final Map<String, UniversalBleTransportBase> _liveByDevice = {};
 
   void _registerDispatch() {

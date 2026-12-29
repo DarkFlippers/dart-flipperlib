@@ -338,8 +338,8 @@ class FlipperSession {
     //
     // Still queued when the deadline passes, the session is torn down where it
     // stands, off the chain, and only this session is touched. After a fault
-    // the transport reported, its link is already closed and the teardown
-    // reaches no radio. ERROR_DECODE, an RX desync and an error on the byte
+    // the transport reported, it is already closed and the teardown reaches no
+    // radio. ERROR_DECODE, an RX desync and an error on the byte
     // stream schedule this with the transport still open, and there the close
     // can reach the radio - but only for this Flipper. On BLE the disconnect is
     // addressed to this Flipper's id, and is not sent once a newer transport

@@ -52,7 +52,10 @@ void main() {
   test('a transport replaced by a newer one for the same Flipper leaves the '
       'link to it', () async {
     final ops = _Ops();
-    final older = await _opened('b', ops);
+    // Not opened, so that its close has nothing to wait for. The next test has
+    // one that waits, and is asked a second time.
+    final older = _transport('b', ops);
+    await older.configure();
     final newer = await _opened('b', ops);
 
     await older.close();
@@ -81,8 +84,8 @@ void main() {
     await closing;
 
     expect(ops.disconnected, isEmpty);
-    expect(newer.isActive, isTrue);
-    await newer.close();
+    ops.drop('b');
+    expect(newer.isActive, isFalse, reason: 'the newer one still hears a drop');
   });
 
   test('a newer dial to the same Flipper that failed leaves the disconnect to '
@@ -107,15 +110,19 @@ void main() {
         if (level == FlipperLogLevel.warning) warnings.add(message);
       };
       addTearDown(() => Log.sink = null);
-      final ops = _Ops()..reportsDisconnects = false;
-      late final TestBleTransport transport;
-      unawaited(_opened('b', ops).then((opened) => transport = opened));
-      time.flushMicrotasks();
+      final ops = _Ops();
+      void openAndClose() {
+        unawaited(_opened('b', ops).then((transport) => transport.close()));
+        time.elapse(const Duration(seconds: 5));
+      }
 
-      unawaited(transport.close());
-      time.elapse(const Duration(seconds: 5));
-
+      openAndClose();
       expect(ops.disconnected, ['b']);
+      expect(warnings, isEmpty, reason: 'this one was confirmed');
+
+      ops.reportsDisconnects = false;
+      openAndClose();
+      expect(ops.disconnected, ['b', 'b']);
       expect(warnings, [contains('disconnect not confirmed')]);
     });
   });
