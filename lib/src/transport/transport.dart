@@ -107,6 +107,11 @@ abstract class Transport {
 
   Object? get closeReason => _closeReason;
 
+  /// The device was told to restart and is going away, so a close must not
+  /// wait for it to answer anything. Read by the Android USB transport, whose
+  /// close would otherwise send it a control request.
+  bool deviceLeaving = false;
+
   void addBytes(List<int> bytes) {
     if (!isActive || _bytesCtrl.isClosed) return;
     _bytesCtrl.add(bytes);

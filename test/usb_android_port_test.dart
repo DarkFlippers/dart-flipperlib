@@ -113,6 +113,10 @@ void main() {
   final driverError = fails(
     'write failed: Error writing 64 bytes at offset 128',
   );
+  Never Function() failsAfter(Duration time) => () {
+    sleep(time);
+    return driverError();
+  };
   final notListed = fails('No such device');
 
   Future<Transport> create() =>
@@ -163,6 +167,74 @@ void main() {
     await transport.close();
 
     expect(calls, ['DTR down', 'close']);
+  });
+
+  group('DTR is not touched again, which would hold up the app,', () {
+    late List<FlipperUsbFault> faults;
+    setUp(() => flipperUsbFaultSink = (faults = []).add);
+
+    // QUNLEASHED-5V: `reboot` closes the link a moment after the request.
+    test('when the Flipper was told to restart', () async {
+      final transport = await connect();
+      answers['DTR down'] = driverError;
+      transport.deviceLeaving = true;
+
+      await transport.close();
+      await reportsMade();
+
+      expect(calls, ['close']);
+      expect(faults, isEmpty);
+    });
+
+    // It can go before the app closes the link, which then ends as a fault.
+    test('when a Flipper told to restart failed a write first', () async {
+      final transport = await connect();
+      answers['write'] = driverError;
+      transport.deviceLeaving = true;
+
+      await expectLater(transport.write(bytes), throwsA(anything));
+      await pumpEventQueue();
+
+      expect(calls, ['write', 'close']);
+    });
+
+    // QUNLEASHED-5W.
+    for (final step in ['setPortParameters', 'DTR up']) {
+      test('when $step got no answer while connecting', () async {
+        usbControlLimit = quick;
+        answers[step] = failsAfter(quick * 2);
+
+        await expectLater(create(), throwsA(isA<PlatformException>()));
+        await reportsMade();
+
+        expect(calls.skip(calls.indexOf(step)), [step, 'close']);
+        expect(faults.single.kind, FlipperUsbFaultKind.timeout);
+      });
+    }
+
+    test('when the CLI nudge got no answer', () async {
+      usbControlLimit = quick;
+      final transport = await connect();
+      answers['DTR up'] = failsAfter(quick * 2);
+
+      await expectLater(transport.nudgeCli(), throwsA(anything));
+      await pumpEventQueue();
+
+      expect(calls, ['DTR down', 'DTR up', 'close']);
+    });
+  });
+
+  // A Flipper whose buffer is full still answers control requests, and this one
+  // ends the session that stopped reading.
+  test('a write that ran out of its time still lowers DTR', () async {
+    usbWriteLimit = quick;
+    final transport = await connect();
+    answers['write'] = failsAfter(quick * 2);
+
+    await expectLater(transport.write(bytes), throwsA(anything));
+    await pumpEventQueue();
+
+    expect(calls, ['write', 'DTR down', 'close']);
   });
 
   test('a write that fails takes the link down and closes the port', () async {
@@ -401,11 +473,6 @@ void main() {
       ]);
       expect(lines.last.$1, FlipperLogLevel.error);
     });
-
-    Never Function() failsAfter(Duration time) => () {
-      sleep(time);
-      return driverError();
-    };
 
     test('as a timeout when the write ran out of its time', () async {
       usbWriteLimit = quick;
@@ -676,7 +743,12 @@ void main() {
           (_) async => 'denied',
         );
 
-        await through(() => expectLater(create(), throwsA(isA<StateError>())));
+        await through(
+          () => expectLater(
+            create(),
+            throwsA(isA<FlipperUsbPermissionDeniedError>()),
+          ),
+        );
 
         expect(lines, isEmpty);
       });
@@ -685,7 +757,10 @@ void main() {
         answers['create'] = fails('Failed to acquire permissions.');
 
         await through(
-          () => expectLater(create(), throwsA(isA<PlatformException>())),
+          () => expectLater(
+            create(),
+            throwsA(isA<FlipperUsbPermissionDeniedError>()),
+          ),
         );
 
         expect(kept(), isEmpty);

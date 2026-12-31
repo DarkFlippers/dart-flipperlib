@@ -78,15 +78,32 @@ class _ObeyingClient extends FlipperClient {
   }
 }
 
-/// Records what it is asked for, and answers nothing.
+/// Records what it is asked for, and answers nothing, or refuses everything.
 class _SilentLink extends PlainLink {
+  _SilentLink({this.refuses = false});
+
+  final bool refuses;
+  bool? leavingAtClose;
+
+  @override
+  Future<void> doClose() async => leavingAtClose = deviceLeaving;
+
   final _requests = FrameBuffer();
   final asked = <Main_Content>[];
 
   @override
-  Future<void> rawWrite(Uint8List bytes) async => asked.addAll([
-    for (final request in _requests.push(bytes).frames) request.whichContent(),
-  ]);
+  Future<void> rawWrite(Uint8List bytes) async {
+    for (final request in _requests.push(bytes).frames) {
+      asked.add(request.whichContent());
+      if (refuses) {
+        final answer = Main(
+          commandId: request.commandId,
+          commandStatus: CommandStatus.ERROR_APP_SYSTEM_LOCKED,
+        );
+        Timer.run(() => addBytes(RpcProtocol.encode(answer)));
+      }
+    }
+  }
 }
 
 class _LinkedClient extends FlipperClient {
@@ -97,6 +114,33 @@ class _LinkedClient extends FlipperClient {
   @override
   Future<Transport> openTransport(FlipperDevice device) async => _link;
 }
+
+/// Sends the reboot, and has run out of time for the answer by the close.
+class _TimedOutClient extends _LinkedClient {
+  _TimedOutClient(super.link);
+
+  @override
+  Future<List<Main>> callRpcFrames(
+    Main request, {
+    Duration timeout = const Duration(seconds: 8),
+    FlipperRequestPriority priority = FlipperRequestPriority.unattended,
+    void Function(Main frame)? onFrame,
+    void Function()? onSent,
+    bool retainFrames = true,
+    bool interleavable = false,
+    bool pipelined = true,
+  }) async {
+    onSent?.call();
+    throw TimeoutException('no answer', timeout);
+  }
+}
+
+final _device = FlipperDevice(
+  id: 'usb:1',
+  name: 'Flipper Test',
+  link: FlipperLink.usb,
+  source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+);
 
 void main() {
   late List<(FlipperLogLevel, String)> lines;
@@ -117,6 +161,35 @@ void main() {
   });
 
   final request = RebootRequest(mode: RebootRequest_RebootMode.OS);
+
+  // What is still sent to it on a close would wait for an answer that cannot
+  // come. One that refused stays, and is closed as usual.
+  for (final refuses in [false, true]) {
+    test('a Flipper that ${refuses ? 'refuses' : 'obeys'} is '
+        '${refuses ? 'not ' : ''}closed as one that is leaving', () async {
+      final link = _SilentLink(refuses: refuses);
+      final client = _LinkedClient(link);
+      await client.connect(_device);
+
+      await client.reboot(request).timeout(const Duration(seconds: 2));
+
+      expect(link.asked, [Main_Content.systemRebootRequest]);
+      expect(link.leavingAtClose, !refuses);
+    });
+  }
+
+  // The close can wait in line behind another Flipper's connect for longer
+  // than the answer is waited for.
+  test('a Flipper that has not answered by the close is still closed as one '
+      'that is leaving', () async {
+    final link = _SilentLink();
+    final client = _TimedOutClient(link);
+    await client.connect(_device);
+
+    await client.reboot(request);
+
+    expect(link.leavingAtClose, isTrue);
+  });
 
   group('a Flipper that refuses to reboot', () {
     test('is reported at warning, not dropped', () async {
@@ -191,14 +264,7 @@ void main() {
     test('is told in the middle of an upload', () async {
       final link = _SilentLink();
       final client = _LinkedClient(link);
-      await client.connect(
-        FlipperDevice(
-          id: 'usb:1',
-          name: 'Flipper Test',
-          link: FlipperLink.usb,
-          source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
-        ),
-      );
+      await client.connect(_device);
       final rebooted = Completer<void>();
       final upload = client.callRpcFramesMulti((send) async {
         await send(
