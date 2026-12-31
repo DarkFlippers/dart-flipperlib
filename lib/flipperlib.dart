@@ -1,5 +1,5 @@
 export 'protobuf.dart';
-export 'src/client/client.dart';
+export 'src/client/client.dart' hide FlipperSessionLeaving;
 export 'src/client/api/app.dart';
 export 'src/client/api/ble.dart';
 export 'src/client/api/desktop.dart';
