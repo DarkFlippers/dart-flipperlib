@@ -226,6 +226,9 @@ class AndroidUsbTransport extends Transport {
   final Stopwatch _up = Stopwatch()..start();
   StreamSubscription<Uint8List>? _inputSub;
 
+  /// The Flipper left a control request unanswered for all of its time.
+  bool _controlTimedOut = false;
+
   AndroidUsbTransport._(this._device, this._port);
 
   static Future<AndroidUsbTransport> create(
@@ -289,6 +292,7 @@ class AndroidUsbTransport extends Transport {
       );
       // Open, and nobody holds it yet: nothing else would close it, and the
       // plugin would read from it for the life of the app.
+      if (elapsed >= usbControlLimit) transport?._controlTimedOut = true;
       await transport?._release();
       rethrow;
     }
@@ -423,6 +427,7 @@ class AndroidUsbTransport extends Transport {
     } catch (e) {
       // Maybe no shell at the other end now, and then nothing sent from here
       // would be answered.
+      if (took.elapsed >= usbControlLimit) _controlTimedOut = true;
       final detail = _sentence(e);
       final error = FlipperTransportError(
         'Android USB DTR change failed: $detail',
@@ -455,9 +460,23 @@ class AndroidUsbTransport extends Transport {
   /// [orderly] is a close of a link that worked until now, where a DTR that
   /// will not go down is a failure of its own. After a fault it belongs to that
   /// fault, which is reported already.
+  ///
+  /// DTR is left alone where the Flipper will not answer: one that is
+  /// restarting ([deviceLeaving]), or one that has just let a control request
+  /// run out of its time. usb_serial makes that request on Android's main
+  /// thread, so waiting for the answer froze the app for five seconds.
   Future<void> _release({bool orderly = false}) async {
     await _inputSub?.cancel();
     _inputSub = null;
+    if (!deviceLeaving && !_controlTimedOut) await _lowerDtr(orderly);
+    try {
+      await _port.close();
+    } catch (e) {
+      Log.error('[FlipperClient] Android USB close error: $e');
+    }
+  }
+
+  Future<void> _lowerDtr(bool orderly) async {
     final took = Stopwatch()..start();
     try {
       // Ends the Flipper's shell, or its RPC session, which would otherwise
@@ -474,11 +493,6 @@ class AndroidUsbTransport extends Transport {
           detail: _sentence(e),
         );
       }
-    }
-    try {
-      await _port.close();
-    } catch (e) {
-      Log.error('[FlipperClient] Android USB close error: $e');
     }
   }
 }

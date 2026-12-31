@@ -136,6 +136,9 @@ extension FlipperSystemApi on FlipperClient {
       if (!sent.isCompleted) sent.complete();
     }
 
+    // The Flipper that is asked, whichever is active by the time it was.
+    final session = bindCurrentSession();
+    var refused = false;
     unawaited(
       callRpcFrames(
             Main(systemRebootRequest: request),
@@ -145,6 +148,7 @@ extension FlipperSystemApi on FlipperClient {
             onSent: settle,
           )
           .catchError((Object e) {
+            refused = true;
             Log.warn('[System] reboot was not accepted: $e');
             return <Main>[];
           })
@@ -152,6 +156,8 @@ extension FlipperSystemApi on FlipperClient {
     );
     await sent.future;
     await Future<void>.delayed(const Duration(milliseconds: 250));
+    // A Flipper that refused stays, and its RPC session has to be ended.
+    if (!refused) session.markDeviceLeaving();
     await disconnect();
   }
 

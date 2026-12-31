@@ -165,6 +165,70 @@ void main() {
     expect(calls, ['DTR down', 'close']);
   });
 
+  group('DTR is not touched again, which would hold up the app,', () {
+    late List<FlipperUsbFault> faults;
+    setUp(() => flipperUsbFaultSink = (faults = []).add);
+
+    Never Function() runsOut() => () {
+      sleep(quick * 2);
+      return driverError();
+    };
+
+    // QUNLEASHED-5V: `reboot` closes the link a moment after the request.
+    test('when the Flipper was told to restart', () async {
+      final transport = await connect();
+      answers['DTR down'] = driverError;
+      transport.deviceLeaving = true;
+
+      await transport.close();
+      await reportsMade();
+
+      expect(calls, ['close']);
+      expect(faults, isEmpty);
+    });
+
+    // QUNLEASHED-5W.
+    for (final step in ['setPortParameters', 'DTR up']) {
+      test('when $step got no answer while connecting', () async {
+        usbControlLimit = quick;
+        answers[step] = runsOut();
+
+        await expectLater(create(), throwsA(isA<PlatformException>()));
+        await reportsMade();
+
+        expect(calls.skip(calls.indexOf(step)), [step, 'close']);
+        expect(faults.single.kind, FlipperUsbFaultKind.timeout);
+      });
+    }
+
+    test('when the CLI nudge got no answer', () async {
+      usbControlLimit = quick;
+      final transport = await connect();
+      answers['DTR up'] = runsOut();
+
+      await expectLater(transport.nudgeCli(), throwsA(anything));
+      await pumpEventQueue();
+
+      expect(calls, ['DTR down', 'DTR up', 'close']);
+    });
+  });
+
+  // A Flipper whose buffer is full still answers control requests, and this one
+  // ends the session that stopped reading.
+  test('a write that ran out of its time still lowers DTR', () async {
+    usbWriteLimit = quick;
+    final transport = await connect();
+    answers['write'] = () {
+      sleep(quick * 2);
+      return driverError();
+    };
+
+    await expectLater(transport.write(bytes), throwsA(anything));
+    await pumpEventQueue();
+
+    expect(calls, ['write', 'DTR down', 'close']);
+  });
+
   test('a write that fails takes the link down and closes the port', () async {
     final transport = await connect();
     answers['write'] = driverError;

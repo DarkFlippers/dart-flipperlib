@@ -36,6 +36,9 @@ Breaking:
 
 Fixed:
 
+- USB on Android: closing the link to a Flipper that was told to restart, or
+  that let a control request time out, sends it nothing more. The request held
+  Android's main thread for up to five seconds, and was reported as a failure.
 - With two Flippers connected over Bluetooth, disconnecting the one that
   connected first ends its link. It was shown as disconnected, and the system
   kept the link. A connect to another Flipper was enough for that, also one that

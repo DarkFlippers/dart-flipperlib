@@ -78,15 +78,32 @@ class _ObeyingClient extends FlipperClient {
   }
 }
 
-/// Records what it is asked for, and answers nothing.
+/// Records what it is asked for, and answers nothing, or refuses everything.
 class _SilentLink extends PlainLink {
+  _SilentLink({this.refuses = false});
+
+  final bool refuses;
+  bool? leavingAtClose;
+
+  @override
+  Future<void> doClose() async => leavingAtClose = deviceLeaving;
+
   final _requests = FrameBuffer();
   final asked = <Main_Content>[];
 
   @override
-  Future<void> rawWrite(Uint8List bytes) async => asked.addAll([
-    for (final request in _requests.push(bytes).frames) request.whichContent(),
-  ]);
+  Future<void> rawWrite(Uint8List bytes) async {
+    for (final request in _requests.push(bytes).frames) {
+      asked.add(request.whichContent());
+      if (refuses) {
+        final answer = Main(
+          commandId: request.commandId,
+          commandStatus: CommandStatus.ERROR_APP_SYSTEM_LOCKED,
+        );
+        Timer.run(() => addBytes(RpcProtocol.encode(answer)));
+      }
+    }
+  }
 }
 
 class _LinkedClient extends FlipperClient {
@@ -117,6 +134,29 @@ void main() {
   });
 
   final request = RebootRequest(mode: RebootRequest_RebootMode.OS);
+
+  // What is still sent to it on a close would wait for an answer that cannot
+  // come. One that refused stays, and is closed as usual.
+  for (final refuses in [false, true]) {
+    test('a Flipper that ${refuses ? 'refuses' : 'obeys'} is '
+        '${refuses ? 'not ' : ''}closed as one that is leaving', () async {
+      final link = _SilentLink(refuses: refuses);
+      final client = _LinkedClient(link);
+      await client.connect(
+        FlipperDevice(
+          id: 'usb:1',
+          name: 'Flipper Test',
+          link: FlipperLink.usb,
+          source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+        ),
+      );
+
+      await client.reboot(request).timeout(const Duration(seconds: 2));
+
+      expect(link.asked, [Main_Content.systemRebootRequest]);
+      expect(link.leavingAtClose, !refuses);
+    });
+  }
 
   group('a Flipper that refuses to reboot', () {
     test('is reported at warning, not dropped', () async {

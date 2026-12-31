@@ -165,6 +165,10 @@ class FlipperSessionBinding {
   /// repaired a second later. qUnleashed#615.
   bool get isConnecting => _connecting ?? _session?.isConnecting ?? false;
 
+  /// Notes that the Flipper was told to restart, so that closing its link does
+  /// not wait for it to answer: see [Transport.deviceLeaving].
+  void markDeviceLeaving() => _session?.transport?.deviceLeaving = true;
+
   /// Runs [body] with every request it makes bound to this session.
   T run<T>(T Function() body) =>
       runZoned(body, zoneValues: {_taskBindingKey: _TaskBinding(_session)});
