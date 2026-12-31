@@ -171,7 +171,7 @@ class FlipperSessionBinding {
 }
 
 /// This package's own. An extension, so that a consumer's fake binding does not
-/// have to declare it.
+/// have to declare it. It cannot be called on one, which has no session.
 @internal
 extension FlipperSessionLeaving on FlipperSessionBinding {
   /// Notes that the Flipper was told to restart, so that closing its link does

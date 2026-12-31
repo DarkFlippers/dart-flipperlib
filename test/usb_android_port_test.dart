@@ -186,6 +186,18 @@ void main() {
       expect(faults, isEmpty);
     });
 
+    // It can go before the app closes the link, which then ends as a fault.
+    test('when a Flipper told to restart failed a write first', () async {
+      final transport = await connect();
+      answers['write'] = driverError;
+      transport.deviceLeaving = true;
+
+      await expectLater(transport.write(bytes), throwsA(anything));
+      await pumpEventQueue();
+
+      expect(calls, ['write', 'close']);
+    });
+
     // QUNLEASHED-5W.
     for (final step in ['setPortParameters', 'DTR up']) {
       test('when $step got no answer while connecting', () async {

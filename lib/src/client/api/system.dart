@@ -4,6 +4,7 @@ import '../../../protobuf.dart';
 import '../../common/log.dart';
 import '../../model/device.dart';
 import '../../model/enums.dart';
+import '../../model/exceptions.dart';
 import '../../model/update_refusal.dart';
 import '../client.dart';
 
@@ -136,7 +137,8 @@ extension FlipperSystemApi on FlipperClient {
       if (!sent.isCompleted) sent.complete();
     }
 
-    // The Flipper that is asked, whichever is active by the time it was.
+    // Bound now: another Flipper may be the active one by the time the
+    // request has gone out.
     final session = bindCurrentSession();
     unawaited(
       callRpcFrames(
@@ -145,13 +147,14 @@ extension FlipperSystemApi on FlipperClient {
             priority: FlipperRequestPriority.rightNow,
             interleavable: true,
             onSent: () {
-              session.markDeviceLeaving(true);
               settle();
+              session.markDeviceLeaving(true);
             },
           )
           .catchError((Object e) {
-            // One that refused stays, and its RPC session has to be ended.
-            session.markDeviceLeaving(false);
+            // One that refused stays, and its RPC session has to be ended. No
+            // answer at all is what a restart looks like.
+            if (e is FlipperRpcException) session.markDeviceLeaving(false);
             Log.warn('[System] reboot was not accepted: $e');
             return <Main>[];
           })

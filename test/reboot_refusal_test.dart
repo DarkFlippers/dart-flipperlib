@@ -115,6 +115,26 @@ class _LinkedClient extends FlipperClient {
   Future<Transport> openTransport(FlipperDevice device) async => _link;
 }
 
+/// Sends the reboot, and has run out of time for the answer by the close.
+class _TimedOutClient extends _LinkedClient {
+  _TimedOutClient(super.link);
+
+  @override
+  Future<List<Main>> callRpcFrames(
+    Main request, {
+    Duration timeout = const Duration(seconds: 8),
+    FlipperRequestPriority priority = FlipperRequestPriority.unattended,
+    void Function(Main frame)? onFrame,
+    void Function()? onSent,
+    bool retainFrames = true,
+    bool interleavable = false,
+    bool pipelined = true,
+  }) async {
+    onSent?.call();
+    throw TimeoutException('no answer', timeout);
+  }
+}
+
 final _device = FlipperDevice(
   id: 'usb:1',
   name: 'Flipper Test',
@@ -157,6 +177,19 @@ void main() {
       expect(link.leavingAtClose, !refuses);
     });
   }
+
+  // The close can wait in line behind another Flipper's connect for longer
+  // than the answer is waited for.
+  test('a Flipper that has not answered by the close is still closed as one '
+      'that is leaving', () async {
+    final link = _SilentLink();
+    final client = _TimedOutClient(link);
+    await client.connect(_device);
+
+    await client.reboot(request);
+
+    expect(link.leavingAtClose, isTrue);
+  });
 
   group('a Flipper that refuses to reboot', () {
     test('is reported at warning, not dropped', () async {

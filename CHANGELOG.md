@@ -16,7 +16,8 @@ Added:
   info that the link dropped. A step it cut short, such as the CLI handshake,
   may still log a failure of its own.
 - `FlipperUsbPermissionDeniedError`, for a USB open on Android that the user
-  refused. It is a `StateError`, as it was.
+  refused. It is a `StateError`, as it was, also where `usb_serial` asked,
+  which threw a `PlatformException`.
 - `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
   plugged in any more.
 - `storageWriteChunked` takes `persistent`, for a file that takes longer than
@@ -40,7 +41,8 @@ Fixed:
 
 - USB on Android: closing the link to a Flipper that was told to restart, or
   that let a control request time out, sends it nothing more. The request held
-  Android's main thread for up to five seconds, and was reported as a failure.
+  Android's main thread for up to five seconds, and after a restart was
+  reported as a failure.
 - With two Flippers connected over Bluetooth, disconnecting the one that
   connected first ends its link. It was shown as disconnected, and the system
   kept the link. A connect to another Flipper was enough for that, also one that

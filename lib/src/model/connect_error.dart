@@ -368,7 +368,7 @@ FlipperConnectErrorKind classifyConnectError(Object error) {
     // The plural only, which is what was seen. The singular is deliberately
     // absent: as a bare substring it captures two strings on the *USB* path -
     // `USB permission denied or port unavailable` from
-    // `transport/usb/android.dart` when somebody dismisses Android's USB
+    // [FlipperUsbPermissionDeniedError] when somebody dismisses Android's USB
     // prompt, and `Permission denied (code 13)` from the desktop serial open,
     // which is `strerror(EACCES)` and the most common Linux serial failure
     // there is (a user not in `dialout`). Both would land in a kind named for
