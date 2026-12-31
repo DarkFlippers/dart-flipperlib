@@ -115,6 +115,13 @@ class _LinkedClient extends FlipperClient {
   Future<Transport> openTransport(FlipperDevice device) async => _link;
 }
 
+final _device = FlipperDevice(
+  id: 'usb:1',
+  name: 'Flipper Test',
+  link: FlipperLink.usb,
+  source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
+);
+
 void main() {
   late List<(FlipperLogLevel, String)> lines;
   late FlipperLogSink? previousSink;
@@ -142,14 +149,7 @@ void main() {
         '${refuses ? 'not ' : ''}closed as one that is leaving', () async {
       final link = _SilentLink(refuses: refuses);
       final client = _LinkedClient(link);
-      await client.connect(
-        FlipperDevice(
-          id: 'usb:1',
-          name: 'Flipper Test',
-          link: FlipperLink.usb,
-          source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
-        ),
-      );
+      await client.connect(_device);
 
       await client.reboot(request).timeout(const Duration(seconds: 2));
 
@@ -231,14 +231,7 @@ void main() {
     test('is told in the middle of an upload', () async {
       final link = _SilentLink();
       final client = _LinkedClient(link);
-      await client.connect(
-        FlipperDevice(
-          id: 'usb:1',
-          name: 'Flipper Test',
-          link: FlipperLink.usb,
-          source: DesktopUsbDiscoveredDevice('usb:1', 'Flipper Test'),
-        ),
-      );
+      await client.connect(_device);
       final rebooted = Completer<void>();
       final upload = client.callRpcFramesMulti((send) async {
         await send(

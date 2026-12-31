@@ -166,8 +166,10 @@ class FlipperSessionBinding {
   bool get isConnecting => _connecting ?? _session?.isConnecting ?? false;
 
   /// Notes that the Flipper was told to restart, so that closing its link does
-  /// not wait for it to answer: see [Transport.deviceLeaving].
-  void markDeviceLeaving() => _session?.transport?.deviceLeaving = true;
+  /// not wait for it to answer, or with false that it refused. See
+  /// [Transport.deviceLeaving].
+  void markDeviceLeaving(bool leaving) =>
+      _session?.transport?.deviceLeaving = leaving;
 
   /// Runs [body] with every request it makes bound to this session.
   T run<T>(T Function() body) =>

@@ -93,6 +93,16 @@ class FlipperUsbGoneError implements Exception {
   String toString() => '$device is not plugged in';
 }
 
+/// The user refused this app the USB permission for a Flipper.
+///
+/// Typed so that a caller which opens a port again after a failure can leave
+/// this one alone: another open would raise the dialog again. A [StateError],
+/// which is what it was before it had a type.
+base class FlipperUsbPermissionDeniedError extends StateError {
+  FlipperUsbPermissionDeniedError()
+    : super('USB permission denied or port unavailable');
+}
+
 /// A connected device that presented no Flipper service, or one without the
 /// characteristics the RPC runs over.
 ///

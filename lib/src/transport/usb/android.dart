@@ -76,8 +76,6 @@ const usbPermissionChannel = MethodChannel('flipperlib/usb');
 /// has already thrown, where it is swallowed.
 const _permissionWait = Duration(seconds: 95);
 
-const _permissionDenied = 'USB permission denied or port unavailable';
-
 /// usb_serial's sentence for a permission the user refused. It asks only where
 /// the gate below could not.
 const _pluginPermissionDenied = 'Failed to acquire permissions.';
@@ -130,7 +128,7 @@ Future<void> _ensurePermission(UsbDevice device) async {
     case 'gone':
       throw FlipperUsbGoneError(device.deviceName);
     case 'denied':
-      throw StateError(_permissionDenied);
+      throw FlipperUsbPermissionDeniedError();
     case 'unanswered':
       throw FlipperUsbOpenUnansweredError(device.deviceName, _permissionWait);
     default:
@@ -242,7 +240,7 @@ class AndroidUsbTransport extends Transport {
     try {
       final port = await usbDevice.create();
       if (port == null) {
-        throw StateError(_permissionDenied);
+        throw StateError('usb_serial gave no port');
       }
       final opened = await port.open();
       if (!opened) {
@@ -269,21 +267,24 @@ class AndroidUsbTransport extends Transport {
       if (sentence == _pluginDeviceGone) {
         throw FlipperUsbGoneError(usbDevice.deviceName);
       }
-      if (sentence == _pluginPermissionDenied) rethrow;
+      if (sentence == _pluginPermissionDenied) {
+        throw FlipperUsbPermissionDeniedError();
+      }
       // The two thrown in the `try`, where usb_serial answered without an error.
       final refused = e is StateError;
+      final kind = switch (operation) {
+        _ when refused => FlipperUsbFaultKind.refused,
+        // An open has no limit to run out of: it may have waited for the
+        // user to answer usb_serial's own permission request.
+        FlipperUsbOperation.open => FlipperUsbFaultKind.error,
+        _ => _kindAfter(elapsed, usbControlLimit),
+      };
       unawaited(
         _reportUnlessUnplugged(
           usbDevice,
           FlipperUsbFault(
             operation: operation,
-            kind: switch (operation) {
-              _ when refused => FlipperUsbFaultKind.refused,
-              // An open has no limit to run out of: it may have waited for the
-              // user to answer usb_serial's own permission request.
-              FlipperUsbOperation.open => FlipperUsbFaultKind.error,
-              _ => _kindAfter(elapsed, usbControlLimit),
-            },
+            kind: kind,
             driver: _driver,
             elapsed: elapsed,
             detail: refused ? null : sentence,
@@ -292,7 +293,7 @@ class AndroidUsbTransport extends Transport {
       );
       // Open, and nobody holds it yet: nothing else would close it, and the
       // plugin would read from it for the life of the app.
-      if (elapsed >= usbControlLimit) transport?._controlTimedOut = true;
+      transport?._controlTimedOut = kind == FlipperUsbFaultKind.timeout;
       await transport?._release();
       rethrow;
     }
@@ -427,18 +428,14 @@ class AndroidUsbTransport extends Transport {
     } catch (e) {
       // Maybe no shell at the other end now, and then nothing sent from here
       // would be answered.
-      if (took.elapsed >= usbControlLimit) _controlTimedOut = true;
+      final elapsed = took.elapsed;
+      final kind = _kindAfter(elapsed, usbControlLimit);
+      _controlTimedOut = kind == FlipperUsbFaultKind.timeout;
       final detail = _sentence(e);
       final error = FlipperTransportError(
         'Android USB DTR change failed: $detail',
       );
-      _fail(
-        error,
-        FlipperUsbOperation.dtr,
-        _kindAfter(took.elapsed, usbControlLimit),
-        took.elapsed,
-        detail: detail,
-      );
+      _fail(error, FlipperUsbOperation.dtr, kind, elapsed, detail: detail);
       throw error;
     }
     await Future<void>.delayed(const Duration(milliseconds: 80));

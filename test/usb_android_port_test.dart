@@ -113,6 +113,10 @@ void main() {
   final driverError = fails(
     'write failed: Error writing 64 bytes at offset 128',
   );
+  Never Function() failsAfter(Duration time) => () {
+    sleep(time);
+    return driverError();
+  };
   final notListed = fails('No such device');
 
   Future<Transport> create() =>
@@ -169,11 +173,6 @@ void main() {
     late List<FlipperUsbFault> faults;
     setUp(() => flipperUsbFaultSink = (faults = []).add);
 
-    Never Function() runsOut() => () {
-      sleep(quick * 2);
-      return driverError();
-    };
-
     // QUNLEASHED-5V: `reboot` closes the link a moment after the request.
     test('when the Flipper was told to restart', () async {
       final transport = await connect();
@@ -191,7 +190,7 @@ void main() {
     for (final step in ['setPortParameters', 'DTR up']) {
       test('when $step got no answer while connecting', () async {
         usbControlLimit = quick;
-        answers[step] = runsOut();
+        answers[step] = failsAfter(quick * 2);
 
         await expectLater(create(), throwsA(isA<PlatformException>()));
         await reportsMade();
@@ -204,7 +203,7 @@ void main() {
     test('when the CLI nudge got no answer', () async {
       usbControlLimit = quick;
       final transport = await connect();
-      answers['DTR up'] = runsOut();
+      answers['DTR up'] = failsAfter(quick * 2);
 
       await expectLater(transport.nudgeCli(), throwsA(anything));
       await pumpEventQueue();
@@ -218,10 +217,7 @@ void main() {
   test('a write that ran out of its time still lowers DTR', () async {
     usbWriteLimit = quick;
     final transport = await connect();
-    answers['write'] = () {
-      sleep(quick * 2);
-      return driverError();
-    };
+    answers['write'] = failsAfter(quick * 2);
 
     await expectLater(transport.write(bytes), throwsA(anything));
     await pumpEventQueue();
@@ -465,11 +461,6 @@ void main() {
       ]);
       expect(lines.last.$1, FlipperLogLevel.error);
     });
-
-    Never Function() failsAfter(Duration time) => () {
-      sleep(time);
-      return driverError();
-    };
 
     test('as a timeout when the write ran out of its time', () async {
       usbWriteLimit = quick;
@@ -740,7 +731,12 @@ void main() {
           (_) async => 'denied',
         );
 
-        await through(() => expectLater(create(), throwsA(isA<StateError>())));
+        await through(
+          () => expectLater(
+            create(),
+            throwsA(isA<FlipperUsbPermissionDeniedError>()),
+          ),
+        );
 
         expect(lines, isEmpty);
       });
@@ -749,7 +745,10 @@ void main() {
         answers['create'] = fails('Failed to acquire permissions.');
 
         await through(
-          () => expectLater(create(), throwsA(isA<PlatformException>())),
+          () => expectLater(
+            create(),
+            throwsA(isA<FlipperUsbPermissionDeniedError>()),
+          ),
         );
 
         expect(kept(), isEmpty);

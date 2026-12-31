@@ -15,6 +15,8 @@ Added:
   and the times. A cable that was pulled out is not a failure: the log says at
   info that the link dropped. A step it cut short, such as the CLI handshake,
   may still log a failure of its own.
+- `FlipperUsbPermissionDeniedError`, for a USB open on Android that the user
+  refused. It is a `StateError`, as it was.
 - `FlipperUsbGoneError`, for a USB open on Android when the Flipper is not
   plugged in any more.
 - `storageWriteChunked` takes `persistent`, for a file that takes longer than
