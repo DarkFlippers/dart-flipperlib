@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, ValueNotifier, visibleForTesting;
+    show ValueListenable, ValueNotifier, internal, visibleForTesting;
 import 'package:protobuf/protobuf.dart' as $pb;
 import 'package:universal_ble/universal_ble.dart' as uble;
 
@@ -165,15 +165,20 @@ class FlipperSessionBinding {
   /// repaired a second later. qUnleashed#615.
   bool get isConnecting => _connecting ?? _session?.isConnecting ?? false;
 
+  /// Runs [body] with every request it makes bound to this session.
+  T run<T>(T Function() body) =>
+      runZoned(body, zoneValues: {_taskBindingKey: _TaskBinding(_session)});
+}
+
+/// This package's own. An extension, so that a consumer's fake binding does not
+/// have to declare it.
+@internal
+extension FlipperSessionLeaving on FlipperSessionBinding {
   /// Notes that the Flipper was told to restart, so that closing its link does
   /// not wait for it to answer, or with false that it refused. See
   /// [Transport.deviceLeaving].
   void markDeviceLeaving(bool leaving) =>
       _session?.transport?.deviceLeaving = leaving;
-
-  /// Runs [body] with every request it makes bound to this session.
-  T run<T>(T Function() body) =>
-      runZoned(body, zoneValues: {_taskBindingKey: _TaskBinding(_session)});
 }
 
 // Facade over N FlipperSession objects (one per physical link) plus device
